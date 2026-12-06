@@ -1,0 +1,120 @@
+"""Signal helpers: levels, trimming, pitch, and the singing detector."""
+
+from __future__ import annotations
+
+import numpy as np
+
+
+def rms_db(x: np.ndarray) -> float:
+    if x.size == 0:
+        return -120.0
+    return float(20 * np.log10(np.sqrt(np.mean(np.square(x, dtype=np.float64))) + 1e-9))
+
+
+def active_rms_db(x: np.ndarray, sr: int, frame: float = 0.02, floor_db: float = -50.0) -> float:
+    """RMS level over the frames that carry sound, so pauses inside a line don't pull it down."""
+    mono = x.mean(axis=1) if x.ndim == 2 else x
+    n = max(1, int(sr * frame))
+    k = len(mono) // n
+    if k == 0:
+        return rms_db(mono)
+    frames = mono[: k * n].reshape(k, n)
+    db = 20 * np.log10(np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1)) + 1e-9)
+    loud = db[db > max(floor_db, db.max() - 30)]
+    if loud.size == 0:
+        return rms_db(mono)
+    return float(10 * np.log10(np.mean(10 ** (loud / 10))))
+
+
+def trim_silence(x: np.ndarray, sr: int, threshold_db: float = -45.0,
+                 pad: float = 0.03) -> np.ndarray:
+    """Cut leading and trailing silence that TTS engines often add."""
+    mono = x.mean(axis=1) if x.ndim == 2 else x
+    n = max(1, int(sr * 0.01))
+    k = len(mono) // n
+    if k == 0:
+        return x
+    frames = mono[: k * n].reshape(k, n)
+    db = 20 * np.log10(np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1)) + 1e-9)
+    peak = db.max()
+    on = np.where(db > max(threshold_db, peak - 40))[0]
+    if on.size == 0:
+        return x
+    a = max(0, on[0] * n - int(pad * sr))
+    b = min(len(mono), (on[-1] + 1) * n + int(pad * sr))
+    return x[a:b]
+
+
+def fade(x: np.ndarray, sr: int, ms: float = 10.0) -> np.ndarray:
+    n = min(len(x) // 2, int(sr * ms / 1000))
+    if n <= 1:
+        return x
+    ramp = np.linspace(0, 1, n, dtype=np.float32)
+    x = x.copy()
+    if x.ndim == 2:
+        ramp = ramp[:, None]
+    x[:n] *= ramp
+    x[-n:] *= ramp[::-1]
+    return x
+
+
+def pitch_track(x: np.ndarray, sr: int, frame: float = 0.04, hop: float = 0.01,
+                fmin: float = 70.0, fmax: float = 1000.0) -> np.ndarray:
+    """Per-frame f0 in Hz (0 where unvoiced), by normalized autocorrelation. Crude but enough to
+    tell held sung notes from speech."""
+    mono = x.mean(axis=1) if x.ndim == 2 else x
+    n, h = int(sr * frame), int(sr * hop)
+    lag_min, lag_max = int(sr / fmax), min(int(sr / fmin), n - 1)
+    out = []
+    for start in range(0, max(0, len(mono) - n), h):
+        f = mono[start:start + n].astype(np.float64)
+        f = f - f.mean()
+        energy = np.dot(f, f)
+        if energy < 1e-6:
+            out.append(0.0)
+            continue
+        ac = np.correlate(f, f, mode="full")[n - 1:]
+        ac /= ac[0]
+        seg = ac[lag_min:lag_max]
+        if seg.size == 0:
+            out.append(0.0)
+            continue
+        lag = int(np.argmax(seg)) + lag_min
+        out.append(sr / lag if ac[lag] > 0.5 else 0.0)
+    return np.array(out)
+
+
+def sustained_fraction(f0: np.ndarray, hop: float = 0.01, min_note: float = 0.25,
+                       tolerance_semitones: float = 0.7) -> float:
+    """Share of voiced time spent in notes held for at least min_note seconds."""
+    voiced = f0 > 0
+    if voiced.sum() < 5:
+        return 0.0
+    cents = np.where(voiced, 12 * np.log2(np.maximum(f0, 1e-6) / 440.0), np.nan)
+    held = 0
+    run = 1
+    for i in range(1, len(cents)):
+        if voiced[i] and voiced[i - 1] and abs(cents[i] - cents[i - 1]) < tolerance_semitones:
+            run += 1
+        else:
+            if run * hop >= min_note:
+                held += run
+            run = 1
+    if run * hop >= min_note:
+        held += run
+    return held / max(1, int(voiced.sum()))
+
+
+def looks_sung(voice: np.ndarray, background: np.ndarray, sr: int, text: str = "") -> bool:
+    """Heuristic singing detector for one line: held notes over music.
+
+    Speech glides through pitch; singing holds notes. Lines transcribed with music symbols count
+    too. A wrong call is cheap to fix in review (set kind to speech or song)."""
+    if "♪" in text or "♫" in text:
+        return True
+    if len(voice) < sr * 1.0:
+        return False
+    f0 = pitch_track(voice, sr)
+    held = sustained_fraction(f0)
+    music = rms_db(background) > -40 and rms_db(background) > rms_db(voice) - 18
+    return held > 0.45 or (held > 0.3 and music)
