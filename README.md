@@ -1,6 +1,6 @@
 # ReVoice
 
-Dub a video into another language with the original actors' cloned voices.
+Dub videos, from clips to full movies, into a new language with the original actors' cloned voices.
 
 ```bash
 revoice "Home Alone (1990).mkv" --to nl
