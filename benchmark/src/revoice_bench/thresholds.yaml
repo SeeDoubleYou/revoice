@@ -1,0 +1,35 @@
+# Pass/fail targets for each metric. Override with `revoice-bench run --thresholds my.yaml`.
+# These are starting points, not standards (loudness profiles excepted): tune them once
+# the MOS listening tests tell us where listeners start to notice.
+
+speaker:
+  min_similarity: 0.75        # cosine, same speaker original vs dub (Resemblyzer d-vectors)
+  min_margin: 0.05            # same-speaker similarity minus best other-speaker similarity
+
+intelligibility:
+  max_wer: 0.15
+  max_cer: 0.10
+
+timing:
+  start_tolerance_s: 0.20     # |dub start - line start|
+  max_overrun_s: 0.30         # dub may end this much after the original line
+  max_underrun_s: 0.50        # ...or this much before it (longer and the lips keep moving in silence)
+  min_fit_rate: 0.90          # share of lines that meet all three tolerances and do not collide with the next line
+  max_chars_per_s: 17.0       # above this the dub sounds rushed (roughly subtitle reading-speed limits)
+
+loudness:
+  profile: ebu_r128
+  max_dialogue_delta_lu: 2.0  # dub dialogue stem vs original dialogue stem, integrated loudness
+
+lipsync:
+  max_abs_offset_ms: 80       # audio/video offset where the mouth best matches the voice
+  min_corr_at_zero: 0.50      # correlation of mouth opening and voice envelope with no shift (calibrate on real footage)
+  max_mismatch_rate: 0.25     # on-screen frames where mouth activity and voice activity disagree
+
+# Delivery loudness profiles. `dialogue_gated` profiles are measured on the dialogue stem when the
+# manifest provides one (an approximation of Dolby dialogue intelligence gating).
+loudness_profiles:
+  ebu_r128:      {target_lufs: -23.0, tolerance_lu: 1.0, max_true_peak_dbtp: -1.0}
+  atsc_a85:      {target_lufs: -24.0, tolerance_lu: 2.0, max_true_peak_dbtp: -2.0}
+  netflix:       {target_lufs: -27.0, tolerance_lu: 2.0, max_true_peak_dbtp: -2.0, dialogue_gated: true}
+  streaming_web: {target_lufs: -14.0, tolerance_lu: 1.0, max_true_peak_dbtp: -1.0}

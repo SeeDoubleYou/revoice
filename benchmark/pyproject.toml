@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "revoice-bench"
+version = "0.1.0"
+description = "Quality benchmark for ReVoice dubs: speaker similarity, intelligibility, timing fit, loudness and lip-sync."
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "pyyaml>=6",
+    "jiwer>=3",
+]
+
+[project.optional-dependencies]
+# Speaker similarity: Resemblyzer ships its weights inside the wheel, so it works offline.
+# Its webrtcvad import still needs pkg_resources, which setuptools>=81 removed.
+speaker = ["resemblyzer>=0.1.4", "setuptools<81"]
+# Intelligibility: faster-whisper is the default backend (multilingual, downloads a model once).
+asr = ["faster-whisper>=1.0"]
+# Offline English-only ASR fallback (model bundled in the wheel).
+asr-offline = ["pocketsphinx>=5"]
+# Lip-sync: MediaPipe face landmarks on the video frames.
+lipsync = ["mediapipe>=0.10.14", "opencv-python-headless>=4.8"]
+all = [
+    "resemblyzer>=0.1.4", "setuptools<81",
+    "faster-whisper>=1.0", "pocketsphinx>=5",
+    "mediapipe>=0.10.14", "opencv-python-headless>=4.8",
+]
+test = ["pytest>=7"]
+
+[project.scripts]
+revoice-bench = "revoice_bench.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+revoice_bench = ["*.yaml"]
