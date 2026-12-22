@@ -10,7 +10,7 @@ import os
 import time
 from pathlib import Path
 
-PATIENCE = 3.0          # seconds; the app holds these files open for milliseconds
+PATIENCE = 10.0         # seconds; the app holds these files open for milliseconds
 
 
 def _retry(fn):

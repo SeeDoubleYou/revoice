@@ -203,8 +203,8 @@ class JobManager:
         req = self._request(folder)
         if req is None:
             return None
-        ui, st = _read_json(folder / "ui.json"), _read_json(folder / "job.json")
-        with self.lock:
+        with self.lock:         # together, or a dub that ends in between looks paused
+            ui, st = _read_json(folder / "ui.json"), _read_json(folder / "job.json")
             live = self._live(job)
             status = live.status if live else None
             overall = live.overall if live else None

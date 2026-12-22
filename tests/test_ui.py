@@ -21,7 +21,8 @@ ENGINES = {"voice": "placeholder", "translator": "hints", "separator": "none",
 class Client:
     def __init__(self, server):
         self.port = server.server_address[1]
-        self.token = server.RequestHandlerClass.app.token
+        self.app = server.RequestHandlerClass.app
+        self.token = self.app.token
 
     def raw(self, method, path, body=None, headers=None, auth=True):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
@@ -212,3 +213,36 @@ def test_dropped_file_is_found_where_it_lives(tmp_path):
     (deep / "Film.mkv").write_bytes(b"12345")
     assert files.locate("Film.mkv", 5, [tmp_path]) == deep / "Film.mkv"
     assert files.locate("Film.mkv", 6, [tmp_path]) is None
+
+
+def test_a_dub_that_just_ended_never_looks_paused(client, clip, monkeypatch):
+    """The dub ends while its status is being read: the answer must be from before or after."""
+    from revoice.ui import jobs as jobs_mod
+    manager = client.app.jobs
+    job = _dub(client, clip)
+    client.wait(job, "done")
+    folder = manager.folder(job)
+    ui = jobs_mod._read_json(folder / "ui.json")
+    jobs_mod._write_json(folder / "ui.json", {**ui, "status": "queued"})
+    st = jobs_mod._read_json(folder / "job.json")
+    jobs_mod._write_json(folder / "job.json", {**st, "done": []})
+    manager.current = jobs_mod.Live({"id": job, "redo": None})
+    manager.current.status = "running"
+    real, reads = jobs_mod._read_json, []
+
+    def read(path):
+        data = real(path)
+        reads.append(path.name)
+        if len(reads) == 4:             # _request() reads both files, then summary() does
+            t = threading.Thread(target=end)
+            t.start()
+            t.join(0.3)                 # gets through only if the reader holds no lock
+        return data
+
+    def end():
+        with manager.lock:
+            jobs_mod._write_json(folder / "ui.json", {**ui, "status": "failed", "error": "x"})
+            manager.current = None
+
+    monkeypatch.setattr(jobs_mod, "_read_json", read)
+    assert manager.summary(job)["status"] in ("running", "failed")

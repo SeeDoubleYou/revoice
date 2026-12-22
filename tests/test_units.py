@@ -101,6 +101,7 @@ def test_premium_prefers_paid_engines(monkeypatch):
 def test_script_can_be_saved_while_the_app_reads_it(tmp_path):
     """On Windows, replacing or opening a file fails while another process is at it."""
     import threading
+    import time
     path = tmp_path / "script.json"
     script = Script(utterances=[Utterance(str(i), i, i + 1, "S1", "text") for i in range(200)])
     script.save(path)
@@ -112,6 +113,7 @@ def test_script_can_be_saved_while_the_app_reads_it(tmp_path):
                 assert len(Script.load(path).utterances) == 200
             except Exception as e:
                 problems.append(e)
+            time.sleep(0.005)       # the app reads about once a second per open page
 
     readers = [threading.Thread(target=read) for _ in range(3)]
     for t in readers:
