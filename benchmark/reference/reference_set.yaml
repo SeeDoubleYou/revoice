@@ -1,0 +1,95 @@
+# ReVoice reference clips.
+#
+# Short scenes from Blender open movies (CC-BY), picked so that each one stresses a different metric.
+# `fetch_reference.py` downloads the films once, cuts these ranges and writes one manifest per clip.
+# Line timings and text are the films' official English subtitles (CC-BY, Blender Foundation), shifted
+# into clip time by the fetch script. They have not yet been checked against the downloaded video:
+# check the first fetch by eye and fix any offset here.
+#
+# Attribution: (CC) Blender Foundation | mango.blender.org (Tears of Steel), durian.blender.org (Sintel).
+
+sources:
+  tears_of_steel:
+    url: https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov
+    license: CC-BY 3.0, (c) Blender Foundation | mango.blender.org
+    language: en
+  sintel:
+    url: https://download.blender.org/durian/movies/Sintel.2010.720p.mkv
+    license: CC-BY 3.0, (c) Blender Foundation | durian.blender.org
+    language: en
+
+clips:
+  - id: tos_breakup
+    source: tears_of_steel
+    start: 22.5
+    end: 46.0
+    why: >
+      Live action, two actors in close-up, fast emotional back-and-forth with a cut-off line and a
+      music bed. The main lip-sync and timing test, and a two-speaker test for speaker similarity.
+    segments:
+      - {start: 23.0, end: 24.5, speaker: celia, text: "You're a jerk, Thom."}
+      - {start: 25.0, end: 27.0, speaker: thom, text: "Look Celia, we have to follow our passions;"}
+      - {start: 27.0, end: 30.5, speaker: thom, text: "...you have your robotics, and I just want to be awesome in space."}
+      - {start: 30.8, end: 34.0, speaker: celia, text: "Why don't you just admit that you're freaked out by my robot hand?"}
+      - {start: 34.5, end: 36.0, speaker: thom, text: "I'm not freaked out by- it's..."}
+      - {start: 37.0, end: 38.0, speaker: thom, text: "...alright! Fine!"}
+      - {start: 38.0, end: 41.0, speaker: thom, text: "I'm freaked out! I have nightmares that I'm being chased..."}
+      - {start: 41.0, end: 42.0, speaker: thom, text: "...by these giant robotic claws of death..."}
+      - {start: 42.2, end: 45.0, speaker: celia, text: "Whatever, Thom. We're done."}
+
+  - id: tos_launch
+    source: tears_of_steel
+    start: 190.5
+    end: 218.0
+    why: >
+      Shouted commands over loud action effects. Stresses loudness (the dub must sit in a busy mix)
+      and the VAD when no clean dialogue stem is available. Speakers still need labelling.
+    segments:
+      - {start: 191.0, end: 192.0, speaker: unlabelled, text: "Are you ready?"}
+      - {start: 193.0, end: 195.0, speaker: unlabelled, text: "Of course you're ready, you're a rockstar."}
+      - {start: 197.0, end: 198.0, speaker: unlabelled, text: "How's it looking, Barley?"}
+      - {start: 199.0, end: 201.0, speaker: unlabelled, text: "We should have about ten minutes..."}
+      - {start: 201.5, end: 203.0, speaker: unlabelled, text: "Well that's perfect."}
+      - {start: 203.5, end: 206.5, speaker: unlabelled, text: "We're on in one! All systems go! Yeah you, go!"}
+      - {start: 208.0, end: 212.0, speaker: unlabelled, text: "Go! Move your asses! Go go go!"}
+      - {start: 213.0, end: 217.0, speaker: unlabelled, text: "I love it! Come on, go!"}
+
+  - id: tos_direction
+    source: tears_of_steel
+    start: 222.5
+    end: 249.0
+    why: >
+      One voice coaching in short, breathy lines with long pauses. Tests timing of very short lines
+      (where the dub is likely to be too long) and speaker similarity on little audio.
+    segments:
+      - {start: 223.0, end: 224.0, speaker: unlabelled, text: "That's nice."}
+      - {start: 224.5, end: 225.7, speaker: unlabelled, text: "Nothing to worry about."}
+      - {start: 226.0, end: 227.0, speaker: unlabelled, text: "Thom."}
+      - {start: 231.0, end: 233.0, speaker: unlabelled, text: "There she is."}
+      - {start: 233.5, end: 234.5, speaker: unlabelled, text: "Now."}
+      - {start: 235.0, end: 236.0, speaker: unlabelled, text: "You love her."}
+      - {start: 237.0, end: 238.5, speaker: unlabelled, text: "She is your passion!"}
+      - {start: 240.0, end: 241.0, speaker: unlabelled, text: "Be tender to her."}
+      - {start: 241.5, end: 244.5, speaker: unlabelled, text: "Be honest! Eh- be tender."}
+      - {start: 245.0, end: 248.0, speaker: unlabelled, text: "Remind her what love is."}
+
+  - id: sintel_shaman
+    source: sintel
+    start: 136.5
+    end: 186.5
+    why: >
+      Animated CG faces, an old man's voice against a young woman's, slow dialogue with room to breathe.
+      Tests whether the lip tracker copes with stylised faces and whether voice age and gender survive.
+    segments:
+      - {start: 137.25, end: 140.5, speaker: shaman, text: "This blade has a dark past."}
+      - {start: 141.8, end: 145.8, speaker: shaman, text: "It has shed much innocent blood."}
+      - {start: 148.0, end: 151.45, speaker: shaman, text: "You're a fool for traveling alone, so completely unprepared."}
+      - {start: 151.75, end: 154.8, speaker: shaman, text: "You're lucky your blood's still flowing."}
+      - {start: 155.25, end: 156.3, speaker: sintel, text: "Thank you."}
+      - {start: 157.5, end: 159.0, speaker: shaman, text: "So..."}
+      - {start: 159.4, end: 163.8, speaker: shaman, text: "What brings you to the land of the gatekeepers?"}
+      - {start: 165.0, end: 167.5, speaker: sintel, text: "I'm searching for someone."}
+      - {start: 168.0, end: 172.2, speaker: shaman, text: "Someone very dear? A kindred spirit?"}
+      - {start: 173.4, end: 175.0, speaker: sintel, text: "A dragon."}
+      - {start: 178.85, end: 181.75, speaker: shaman, text: "A dangerous quest for a lone hunter."}
+      - {start: 182.95, end: 185.87, speaker: sintel, text: "I've been alone for as long as I can remember."}

@@ -1,0 +1,132 @@
+"""Stage 1: split the soundtrack into voices (dialogue and singing) and the music-and-effects bed."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .. import media
+from .base import Separator, Stems, env, module_missing
+from .rest import download, request_json
+
+
+class DemucsSeparator(Separator):
+    """Hybrid Transformer Demucs (htdemucs_ft), run locally. Splits vocals from everything else.
+
+    Demucs is trained on music, so it treats dialogue as vocals well but leaves a little room tone
+    and reverb tail in the background; the AudioShake dialogue model is cleaner (premium)."""
+
+    name = "demucs"
+    tier = "standard"
+    description = "Demucs htdemucs_ft on this computer (GPU recommended)"
+    model = "htdemucs_ft"
+
+    @classmethod
+    def check(cls, ctx=None):
+        return module_missing("demucs", "local")
+
+    def separate(self, mix: Path, out_dir: Path) -> Stems:
+        import torch
+        from demucs.apply import apply_model
+        from demucs.pretrained import get_model
+
+        model = get_model(self.model)
+        model.eval()
+        device = self.ctx.device if self.ctx.device in ("cuda", "mps") else "cpu"
+        model.to(device)
+        audio = media.load_audio(mix, channels=2, sr=model.samplerate)
+        wav = torch.from_numpy(audio.T.copy())
+        ref = wav.mean(0)
+        mean, std = ref.mean(), ref.std() + 1e-8
+        # Process in 10-minute blocks so a feature film fits in laptop GPU memory.
+        block = model.samplerate * 600
+        voc_parts, rest_parts = [], []
+        n_blocks = max(1, -(-wav.shape[1] // block))
+        vocals_idx = model.sources.index("vocals")
+        for b in range(n_blocks):
+            chunk = ((wav[:, b * block:(b + 1) * block] - mean) / std)[None].to(device)
+            with torch.no_grad():
+                est = apply_model(model, chunk, shifts=1, split=True, overlap=0.25,
+                                  progress=False, device=device)[0]
+            est = est * std + mean
+            voc = est[vocals_idx]
+            rest = est.sum(0) - voc
+            voc_parts.append(voc.cpu().numpy().T)
+            rest_parts.append(rest.cpu().numpy().T)
+            self.ctx.progress.emit("separate", (b + 1) / n_blocks)
+        vocals = np.concatenate(voc_parts)
+        rest = np.concatenate(rest_parts)
+        if model.samplerate != media.SR:
+            vocals = _resample(vocals, model.samplerate, media.SR)
+            rest = _resample(rest, model.samplerate, media.SR)
+        return Stems(dialogue=media.save_audio(out_dir / "dialogue.wav", vocals),
+                     background=media.save_audio(out_dir / "background.wav", rest))
+
+
+def _resample(audio: np.ndarray, sr_from: int, sr_to: int) -> np.ndarray:
+    import torch
+    import torchaudio.functional as F
+    t = torch.from_numpy(audio.T.copy())
+    return F.resample(t, sr_from, sr_to).numpy().T
+
+
+class AudioShakeSeparator(Separator):
+    """AudioShake dialogue / music-and-effects separation API, built for dubbing."""
+
+    name = "audioshake"
+    tier = "premium"
+    description = "AudioShake dialogue + music/effects API (paid, needs AUDIOSHAKE_API_KEY)"
+    base = "https://api.audioshake.ai"
+
+    @classmethod
+    def check(cls, ctx=None):
+        return None if env("AUDIOSHAKE_API_KEY") else "set AUDIOSHAKE_API_KEY"
+
+    def separate(self, mix: Path, out_dir: Path) -> Stems:
+        headers = {"x-api-key": env("AUDIOSHAKE_API_KEY") or ""}
+        upload = out_dir / "upload.flac"
+        media.save_audio(upload, media.load_audio(mix, channels=2))
+        asset = request_json("POST", f"{self.base}/assets", headers=headers,
+                             files={"file": upload}, timeout=3600)
+        task = request_json("POST", f"{self.base}/tasks", headers=headers, json_body={
+            "assetId": asset["id"],
+            "targets": [{"model": "dialogue", "formats": ["wav"]},
+                        {"model": "music_fx", "formats": ["wav"]}],
+        })
+        started = time.monotonic()
+        while True:
+            t = request_json("GET", f"{self.base}/tasks/{task['id']}", headers=headers)
+            targets = t.get("targets", [])
+            done = [x for x in targets if x.get("status") in ("completed", "error")]
+            self.ctx.progress.emit("separate", 0.1 + 0.8 * len(done) / max(1, len(targets)))
+            if targets and len(done) == len(targets):
+                break
+            if time.monotonic() - started > 4 * 3600:
+                raise RuntimeError("AudioShake task did not finish within 4 hours")
+            time.sleep(10)
+        out: dict[str, Path] = {}
+        for x in targets:
+            if x.get("status") != "completed" or not x.get("output"):
+                raise RuntimeError(f"AudioShake {x.get('model')} failed: {x.get('error')}")
+            raw = download(x["output"][0]["link"], out_dir / f"as_{x['model']}.wav")
+            out[x["model"]] = media.save_audio(out_dir / f"{x['model']}.wav",
+                                               media.load_audio(raw, channels=2))
+        upload.unlink(missing_ok=True)
+        return Stems(dialogue=out["dialogue"], background=out["music_fx"])
+
+
+class NoSeparation(Separator):
+    """No separation: the whole soundtrack counts as dialogue and the background is silent, so music
+    and effects drop out under every dubbed line. Only for tests and quick previews."""
+
+    name = "none"
+    tier = "fallback"
+    description = "no separation (music drops out under dubbed lines; previews only)"
+
+    def separate(self, mix: Path, out_dir: Path) -> Stems:
+        audio = media.load_audio(mix, channels=2)
+        return Stems(dialogue=media.save_audio(out_dir / "dialogue.wav", audio),
+                     background=media.save_audio(out_dir / "background.wav",
+                                                 np.zeros_like(audio)))

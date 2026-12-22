@@ -1,0 +1,789 @@
+{
+  "clip": "synth_nl_en",
+  "source_lang": "nl",
+  "target_lang": "en",
+  "license": "Generated for this repository; same licence as the repository.",
+  "lines": 3,
+  "speakers": [
+    "A",
+    "B"
+  ],
+  "revoice_bench": "0.1.0",
+  "dubs": {
+    "fitted_lipsync": {
+      "timing": {
+        "name": "timing",
+        "status": "ok",
+        "backend": "energy-vad",
+        "pass": true,
+        "summary": {
+          "lines": 3,
+          "lines_with_dub_speech": 3,
+          "fit_rate": 1.0,
+          "mean_abs_start_offset_s": 0.04,
+          "mean_overrun_s": 0.0,
+          "max_overrun_s": 0.0,
+          "mean_iou": 0.941,
+          "max_chars_per_s": 12.5
+        },
+        "checks": {
+          "fit_rate": {
+            "value": 1.0,
+            "threshold": 0.9,
+            "op": ">=",
+            "pass": true
+          },
+          "max_overrun_s": {
+            "value": 0.0,
+            "threshold": 0.3,
+            "op": "<=",
+            "pass": true
+          },
+          "max_chars_per_s": {
+            "value": 12.5,
+            "threshold": 17.0,
+            "op": "<=",
+            "pass": true
+          }
+        },
+        "per_segment": [
+          {
+            "id": "1",
+            "speaker": "A",
+            "orig_start": 0.6,
+            "orig_end": 3.0,
+            "dub_start": 0.58,
+            "dub_end": 2.9,
+            "start_offset_s": -0.02,
+            "end_offset_s": -0.1,
+            "duration_ratio": 0.967,
+            "iou": 0.95,
+            "chars_per_s": 12.5,
+            "fit": true,
+            "reason": ""
+          },
+          {
+            "id": "2",
+            "speaker": "B",
+            "orig_start": 3.6,
+            "orig_end": 5.3,
+            "dub_start": 3.68,
+            "dub_end": 5.29,
+            "start_offset_s": 0.08,
+            "end_offset_s": -0.01,
+            "duration_ratio": 0.947,
+            "iou": 0.947,
+            "chars_per_s": 11.8,
+            "fit": true,
+            "reason": ""
+          },
+          {
+            "id": "3",
+            "speaker": "A",
+            "orig_start": 5.9,
+            "orig_end": 8.6,
+            "dub_start": 5.88,
+            "dub_end": 8.42,
+            "start_offset_s": -0.02,
+            "end_offset_s": -0.18,
+            "duration_ratio": 0.941,
+            "iou": 0.926,
+            "chars_per_s": 12.2,
+            "fit": true,
+            "reason": ""
+          }
+        ],
+        "notes": [],
+        "seconds": 0.07
+      },
+      "speaker": {
+        "name": "speaker",
+        "status": "ok",
+        "backend": "resemblyzer-d-vector",
+        "pass": false,
+        "summary": {
+          "mean_similarity": 0.665,
+          "min_similarity": 0.658,
+          "min_margin": 0.104
+        },
+        "checks": {
+          "min_similarity": {
+            "value": 0.658,
+            "threshold": 0.75,
+            "op": ">=",
+            "pass": false
+          },
+          "min_margin": {
+            "value": 0.104,
+            "threshold": 0.05,
+            "op": ">=",
+            "pass": true
+          }
+        },
+        "per_segment": [
+          {
+            "speaker": "A",
+            "similarity": 0.671,
+            "best_other_similarity": 0.565,
+            "margin": 0.106
+          },
+          {
+            "speaker": "B",
+            "similarity": 0.658,
+            "best_other_similarity": 0.554,
+            "margin": 0.104
+          }
+        ],
+        "notes": [],
+        "seconds": 2.82
+      },
+      "intelligibility": {
+        "name": "intelligibility",
+        "status": "ok",
+        "backend": "pocketsphinx (en-us)",
+        "pass": false,
+        "summary": {
+          "wer": 0.211,
+          "cer": 0.084,
+          "lines": 3
+        },
+        "checks": {
+          "wer": {
+            "value": 0.211,
+            "threshold": 0.15,
+            "op": "<=",
+            "pass": false
+          },
+          "cer": {
+            "value": 0.084,
+            "threshold": 0.1,
+            "op": "<=",
+            "pass": true
+          }
+        },
+        "per_segment": [
+          {
+            "id": "1",
+            "reference": "I waited all night for your message.",
+            "hypothesis": "i waited all night for your message",
+            "wer": 0.0
+          },
+          {
+            "id": "2",
+            "reference": "Sorry, my phone was dead.",
+            "hypothesis": "sorry my phone was bad",
+            "wer": 0.2
+          },
+          {
+            "id": "3",
+            "reference": "You could have called me this morning.",
+            "hypothesis": "you could've helped me this morning",
+            "wer": 0.429
+          }
+        ],
+        "notes": [
+          "Fell back from: faster-whisper: ProxyError: 403 Forbidden (agent proxy: no rule or network setting allows this host)"
+        ],
+        "seconds": 2.79
+      },
+      "loudness": {
+        "name": "loudness",
+        "status": "ok",
+        "backend": "ffmpeg-ebur128 (ebu_r128)",
+        "pass": true,
+        "summary": {
+          "profile": "ebu_r128",
+          "integrated_lufs": -23.0,
+          "mix_integrated_lufs": -23.0,
+          "lra_lu": 2.2,
+          "true_peak_dbtp": -7.1,
+          "target_lufs": -23.0,
+          "deviation_lu": 0.0,
+          "dialogue_delta_lu": 0.0
+        },
+        "checks": {
+          "deviation_lu": {
+            "value": 0.0,
+            "threshold": 1.0,
+            "op": "<=",
+            "pass": true
+          },
+          "true_peak_dbtp": {
+            "value": -7.1,
+            "threshold": -1.0,
+            "op": "<=",
+            "pass": true
+          },
+          "abs_dialogue_delta_lu": {
+            "value": 0.0,
+            "threshold": 2.0,
+            "op": "<=",
+            "pass": true
+          }
+        },
+        "per_segment": [],
+        "notes": [],
+        "seconds": 0.37
+      },
+      "lipsync": {
+        "name": "lipsync",
+        "status": "ok",
+        "backend": "mediapipe-lip-gap x voice-envelope",
+        "pass": true,
+        "summary": {
+          "audio_delay_ms": 0.0,
+          "corr_at_zero": 0.961,
+          "best_corr": 0.961,
+          "confidence": 0.749,
+          "mismatch_rate": 0.108,
+          "frames_scored": 157,
+          "face_found_rate": 1.0
+        },
+        "checks": {
+          "abs_audio_delay_ms": {
+            "value": 0.0,
+            "threshold": 80,
+            "op": "<=",
+            "pass": true
+          },
+          "corr_at_zero": {
+            "value": 0.961,
+            "threshold": 0.5,
+            "op": ">=",
+            "pass": true
+          },
+          "mismatch_rate": {
+            "value": 0.108,
+            "threshold": 0.25,
+            "op": "<=",
+            "pass": true
+          }
+        },
+        "per_segment": [],
+        "notes": [],
+        "seconds": 4.04
+      }
+    },
+    "fitted_no_lipsync": {
+      "timing": {
+        "name": "timing",
+        "status": "ok",
+        "backend": "energy-vad",
+        "pass": true,
+        "summary": {
+          "lines": 3,
+          "lines_with_dub_speech": 3,
+          "fit_rate": 1.0,
+          "mean_abs_start_offset_s": 0.04,
+          "mean_overrun_s": 0.0,
+          "max_overrun_s": 0.0,
+          "mean_iou": 0.941,
+          "max_chars_per_s": 12.5
+        },
+        "checks": {
+          "fit_rate": {
+            "value": 1.0,
+            "threshold": 0.9,
+            "op": ">=",
+            "pass": true
+          },
+          "max_overrun_s": {
+            "value": 0.0,
+            "threshold": 0.3,
+            "op": "<=",
+            "pass": true
+          },
+          "max_chars_per_s": {
+            "value": 12.5,
+            "threshold": 17.0,
+            "op": "<=",
+            "pass": true
+          }
+        },
+        "per_segment": [
+          {
+            "id": "1",
+            "speaker": "A",
+            "orig_start": 0.6,
+            "orig_end": 3.0,
+            "dub_start": 0.58,
+            "dub_end": 2.9,
+            "start_offset_s": -0.02,
+            "end_offset_s": -0.1,
+            "duration_ratio": 0.967,
+            "iou": 0.95,
+            "chars_per_s": 12.5,
+            "fit": true,
+            "reason": ""
+          },
+          {
+            "id": "2",
+            "speaker": "B",
+            "orig_start": 3.6,
+            "orig_end": 5.3,
+            "dub_start": 3.68,
+            "dub_end": 5.29,
+            "start_offset_s": 0.08,
+            "end_offset_s": -0.01,
+            "duration_ratio": 0.947,
+            "iou": 0.947,
+            "chars_per_s": 11.8,
+            "fit": true,
+            "reason": ""
+          },
+          {
+            "id": "3",
+            "speaker": "A",
+            "orig_start": 5.9,
+            "orig_end": 8.6,
+            "dub_start": 5.88,
+            "dub_end": 8.42,
+            "start_offset_s": -0.02,
+            "end_offset_s": -0.18,
+            "duration_ratio": 0.941,
+            "iou": 0.926,
+            "chars_per_s": 12.2,
+            "fit": true,
+            "reason": ""
+          }
+        ],
+        "notes": [],
+        "seconds": 0.01
+      },
+      "speaker": {
+        "name": "speaker",
+        "status": "ok",
+        "backend": "resemblyzer-d-vector",
+        "pass": false,
+        "summary": {
+          "mean_similarity": 0.665,
+          "min_similarity": 0.658,
+          "min_margin": 0.104
+        },
+        "checks": {
+          "min_similarity": {
+            "value": 0.658,
+            "threshold": 0.75,
+            "op": ">=",
+            "pass": false
+          },
+          "min_margin": {
+            "value": 0.104,
+            "threshold": 0.05,
+            "op": ">=",
+            "pass": true
+          }
+        },
+        "per_segment": [
+          {
+            "speaker": "A",
+            "similarity": 0.671,
+            "best_other_similarity": 0.565,
+            "margin": 0.106
+          },
+          {
+            "speaker": "B",
+            "similarity": 0.658,
+            "best_other_similarity": 0.554,
+            "margin": 0.104
+          }
+        ],
+        "notes": [],
+        "seconds": 0.25
+      },
+      "intelligibility": {
+        "name": "intelligibility",
+        "status": "ok",
+        "backend": "pocketsphinx (en-us)",
+        "pass": false,
+        "summary": {
+          "wer": 0.211,
+          "cer": 0.084,
+          "lines": 3
+        },
+        "checks": {
+          "wer": {
+            "value": 0.211,
+            "threshold": 0.15,
+            "op": "<=",
+            "pass": false
+          },
+          "cer": {
+            "value": 0.084,
+            "threshold": 0.1,
+            "op": "<=",
+            "pass": true
+          }
+        },
+        "per_segment": [
+          {
+            "id": "1",
+            "reference": "I waited all night for your message.",
+            "hypothesis": "i waited all night for your message",
+            "wer": 0.0
+          },
+          {
+            "id": "2",
+            "reference": "Sorry, my phone was dead.",
+            "hypothesis": "sorry my phone was bad",
+            "wer": 0.2
+          },
+          {
+            "id": "3",
+            "reference": "You could have called me this morning.",
+            "hypothesis": "you could've helped me this morning",
+            "wer": 0.429
+          }
+        ],
+        "notes": [
+          "Fell back from: faster-whisper: ProxyError: 403 Forbidden (agent proxy: no rule or network setting allows this host)"
+        ],
+        "seconds": 2.73
+      },
+      "loudness": {
+        "name": "loudness",
+        "status": "ok",
+        "backend": "ffmpeg-ebur128 (ebu_r128)",
+        "pass": true,
+        "summary": {
+          "profile": "ebu_r128",
+          "integrated_lufs": -23.0,
+          "mix_integrated_lufs": -23.0,
+          "lra_lu": 2.2,
+          "true_peak_dbtp": -7.1,
+          "target_lufs": -23.0,
+          "deviation_lu": 0.0,
+          "dialogue_delta_lu": 0.0
+        },
+        "checks": {
+          "deviation_lu": {
+            "value": 0.0,
+            "threshold": 1.0,
+            "op": "<=",
+            "pass": true
+          },
+          "true_peak_dbtp": {
+            "value": -7.1,
+            "threshold": -1.0,
+            "op": "<=",
+            "pass": true
+          },
+          "abs_dialogue_delta_lu": {
+            "value": 0.0,
+            "threshold": 2.0,
+            "op": "<=",
+            "pass": true
+          }
+        },
+        "per_segment": [],
+        "notes": [],
+        "seconds": 0.39
+      },
+      "lipsync": {
+        "name": "lipsync",
+        "status": "ok",
+        "backend": "mediapipe-lip-gap x voice-envelope",
+        "pass": false,
+        "summary": {
+          "audio_delay_ms": -120.0,
+          "corr_at_zero": 0.26,
+          "best_corr": 0.395,
+          "confidence": 0.139,
+          "mismatch_rate": 0.166,
+          "frames_scored": 157,
+          "face_found_rate": 1.0
+        },
+        "checks": {
+          "abs_audio_delay_ms": {
+            "value": 120.0,
+            "threshold": 80,
+            "op": "<=",
+            "pass": false
+          },
+          "corr_at_zero": {
+            "value": 0.26,
+            "threshold": 0.5,
+            "op": ">=",
+            "pass": false
+          },
+          "mismatch_rate": {
+            "value": 0.166,
+            "threshold": 0.25,
+            "op": "<=",
+            "pass": true
+          }
+        },
+        "per_segment": [],
+        "notes": [
+          "No lip-synced video for this dub: scored against the original picture."
+        ],
+        "seconds": 0.02
+      }
+    },
+    "naive": {
+      "timing": {
+        "name": "timing",
+        "status": "ok",
+        "backend": "energy-vad",
+        "pass": false,
+        "summary": {
+          "lines": 3,
+          "lines_with_dub_speech": 3,
+          "fit_rate": 0.0,
+          "mean_abs_start_offset_s": 0.317,
+          "mean_overrun_s": 0.183,
+          "max_overrun_s": 0.55,
+          "mean_iou": 0.737,
+          "max_chars_per_s": 14.8
+        },
+        "checks": {
+          "fit_rate": {
+            "value": 0.0,
+            "threshold": 0.9,
+            "op": ">=",
+            "pass": false
+          },
+          "max_overrun_s": {
+            "value": 0.55,
+            "threshold": 0.3,
+            "op": "<=",
+            "pass": false
+          },
+          "max_chars_per_s": {
+            "value": 14.8,
+            "threshold": 17.0,
+            "op": "<=",
+            "pass": true
+          }
+        },
+        "per_segment": [
+          {
+            "id": "1",
+            "speaker": "A",
+            "orig_start": 0.6,
+            "orig_end": 3.0,
+            "dub_start": 0.91,
+            "dub_end": 2.89,
+            "start_offset_s": 0.31,
+            "end_offset_s": -0.11,
+            "duration_ratio": 0.825,
+            "iou": 0.825,
+            "chars_per_s": 14.6,
+            "fit": false,
+            "reason": "start offset"
+          },
+          {
+            "id": "2",
+            "speaker": "B",
+            "orig_start": 3.6,
+            "orig_end": 5.3,
+            "dub_start": 3.93,
+            "dub_end": 5.85,
+            "start_offset_s": 0.33,
+            "end_offset_s": 0.55,
+            "duration_ratio": 1.129,
+            "iou": 0.609,
+            "chars_per_s": 9.9,
+            "fit": false,
+            "reason": "start offset, overrun"
+          },
+          {
+            "id": "3",
+            "speaker": "A",
+            "orig_start": 5.9,
+            "orig_end": 8.6,
+            "dub_start": 6.21,
+            "dub_end": 8.31,
+            "start_offset_s": 0.31,
+            "end_offset_s": -0.29,
+            "duration_ratio": 0.778,
+            "iou": 0.778,
+            "chars_per_s": 14.8,
+            "fit": false,
+            "reason": "start offset"
+          }
+        ],
+        "notes": [],
+        "seconds": 0.09
+      },
+      "speaker": {
+        "name": "speaker",
+        "status": "ok",
+        "backend": "resemblyzer-d-vector",
+        "pass": false,
+        "summary": {
+          "mean_similarity": 0.536,
+          "min_similarity": 0.503,
+          "min_margin": -0.115
+        },
+        "checks": {
+          "min_similarity": {
+            "value": 0.503,
+            "threshold": 0.75,
+            "op": ">=",
+            "pass": false
+          },
+          "min_margin": {
+            "value": -0.115,
+            "threshold": 0.05,
+            "op": ">=",
+            "pass": false
+          }
+        },
+        "per_segment": [
+          {
+            "speaker": "A",
+            "similarity": 0.569,
+            "best_other_similarity": 0.626,
+            "margin": -0.057
+          },
+          {
+            "speaker": "B",
+            "similarity": 0.503,
+            "best_other_similarity": 0.618,
+            "margin": -0.115
+          }
+        ],
+        "notes": [],
+        "seconds": 0.26
+      },
+      "intelligibility": {
+        "name": "intelligibility",
+        "status": "ok",
+        "backend": "pocketsphinx (en-us)",
+        "pass": false,
+        "summary": {
+          "wer": 0.158,
+          "cer": 0.095,
+          "lines": 3
+        },
+        "checks": {
+          "wer": {
+            "value": 0.158,
+            "threshold": 0.15,
+            "op": "<=",
+            "pass": false
+          },
+          "cer": {
+            "value": 0.095,
+            "threshold": 0.1,
+            "op": "<=",
+            "pass": true
+          }
+        },
+        "per_segment": [
+          {
+            "id": "1",
+            "reference": "I waited all night for your message.",
+            "hypothesis": "i waited all night for your message",
+            "wer": 0.0
+          },
+          {
+            "id": "2",
+            "reference": "Sorry, my phone was dead.",
+            "hypothesis": "sorry my phone was dead",
+            "wer": 0.0
+          },
+          {
+            "id": "3",
+            "reference": "You could have called me this morning.",
+            "hypothesis": "you could've come to me this morning",
+            "wer": 0.429
+          }
+        ],
+        "notes": [
+          "Fell back from: faster-whisper: ProxyError: 403 Forbidden (agent proxy: no rule or network setting allows this host)"
+        ],
+        "seconds": 2.88
+      },
+      "loudness": {
+        "name": "loudness",
+        "status": "ok",
+        "backend": "ffmpeg-ebur128 (ebu_r128)",
+        "pass": false,
+        "summary": {
+          "profile": "ebu_r128",
+          "integrated_lufs": -12.2,
+          "mix_integrated_lufs": -12.2,
+          "lra_lu": 3.6,
+          "true_peak_dbtp": 0.1,
+          "target_lufs": -23.0,
+          "deviation_lu": 10.8,
+          "dialogue_delta_lu": 8.0
+        },
+        "checks": {
+          "deviation_lu": {
+            "value": 10.8,
+            "threshold": 1.0,
+            "op": "<=",
+            "pass": false
+          },
+          "true_peak_dbtp": {
+            "value": 0.1,
+            "threshold": -1.0,
+            "op": "<=",
+            "pass": false
+          },
+          "abs_dialogue_delta_lu": {
+            "value": 8.0,
+            "threshold": 2.0,
+            "op": "<=",
+            "pass": false
+          }
+        },
+        "per_segment": [],
+        "notes": [],
+        "seconds": 0.44
+      },
+      "lipsync": {
+        "name": "lipsync",
+        "status": "ok",
+        "backend": "mediapipe-lip-gap x voice-envelope",
+        "pass": false,
+        "summary": {
+          "audio_delay_ms": -40.0,
+          "corr_at_zero": 0.284,
+          "best_corr": 0.315,
+          "confidence": 0.077,
+          "mismatch_rate": 0.268,
+          "frames_scored": 157,
+          "face_found_rate": 1.0
+        },
+        "checks": {
+          "abs_audio_delay_ms": {
+            "value": 40.0,
+            "threshold": 80,
+            "op": "<=",
+            "pass": true
+          },
+          "corr_at_zero": {
+            "value": 0.284,
+            "threshold": 0.5,
+            "op": ">=",
+            "pass": false
+          },
+          "mismatch_rate": {
+            "value": 0.268,
+            "threshold": 0.25,
+            "op": "<=",
+            "pass": false
+          }
+        },
+        "per_segment": [],
+        "notes": [
+          "No lip-synced video for this dub: scored against the original picture."
+        ],
+        "seconds": 0.03
+      }
+    }
+  },
+  "lipsync_reference": {
+    "audio_delay_ms": 0.0,
+    "corr_at_zero": 0.935,
+    "best_corr": 0.935,
+    "confidence": 0.782,
+    "mismatch_rate": 0.166,
+    "frames_scored": 157,
+    "face_found_rate": 1.0
+  }
+}

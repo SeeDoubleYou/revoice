@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReVoice listening test</title>
+<style>
+  :root { --fg:#1d1d1f; --muted:#6b6b70; --line:#dedee3; --accent:#2f5bea; --bg:#fafafa; }
+  * { box-sizing: border-box; }
+  body { font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); margin: 0; }
+  main { max-width: 1040px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .muted { color: var(--muted); }
+  .players { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+  .players figure { margin: 0; }
+  .players figcaption { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  video { width: 100%; background: #000; border-radius: 6px; }
+  fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 12px; padding: 12px 16px; background: #fff; }
+  legend { font-weight: 600; padding: 0 4px; }
+  .scale { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 6px; }
+  .scale label { display: flex; flex-direction: column; align-items: center; text-align: center; font-size: 12px;
+                 color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 6px 4px; cursor: pointer; }
+  .scale label:has(input:checked) { border-color: var(--accent); color: var(--fg); background: #eef2ff; }
+  .scale b { font-size: 16px; color: var(--fg); }
+  .scale input { margin: 0 0 2px; }
+  button { font: inherit; padding: 9px 18px; border-radius: 6px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+  button:disabled { background: #b8b8c0; cursor: default; }
+  input[type=text] { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
+  .bar { height: 4px; background: var(--line); border-radius: 2px; margin: 12px 0 0; }
+  .bar > div { height: 100%; background: var(--accent); border-radius: 2px; width: 0; }
+  .hidden { display: none; }
+  @media (max-width: 720px) { .players { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <section id="intro">
+    <h1>Dubbing listening test</h1>
+    <p class="muted">Use headphones in a quiet room. Set a comfortable volume on the first clip and leave it there.
+      For each clip, play the dubbed version at least once (the reference as often as you like), then answer all four questions.
+      There are no right answers. Your progress is saved in this browser.</p>
+    <p><label>Your rater ID <input id="rater" type="text" autocomplete="off" placeholder="e.g. r07"></label>
+      <button id="start">Start</button></p>
+  </section>
+
+  <section id="trial" class="hidden">
+    <div class="muted" id="progress"></div>
+    <div class="bar"><div id="bar"></div></div>
+    <div class="players">
+      <figure><figcaption>Reference: the original</figcaption><video id="ref" controls preload="auto"></video></figure>
+      <figure><figcaption>Dubbed version to rate</figcaption><video id="stim" controls preload="auto"></video></figure>
+    </div>
+    <form id="form"></form>
+    <button id="next" disabled>Next</button>
+    <span class="muted" id="hint">Play the dubbed version to the end first.</span>
+  </section>
+
+  <section id="done" class="hidden">
+    <h1>Thank you</h1>
+    <p>Download your answers and send the file back.</p>
+    <button id="download">Download ratings CSV</button>
+  </section>
+</main>
+<script>
+const CONFIG = /*CONFIG*/null;
+const $ = (id) => document.getElementById(id);
+let state = null;
+
+function seededShuffle(arr, seedText) {
+  let h = 2166136261;
+  for (const c of seedText) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  const rand = () => ((h = Math.imul(h ^ (h >>> 15), 2246822507) ^ Math.imul(h ^ (h >>> 13), 3266489909)) >>> 0) / 4294967296;
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  // never play a repeat right after its original
+  for (let i = 1; i < a.length; i++) if (a[i].stimulus === a[i - 1].stimulus && i + 1 < a.length) [a[i], a[i + 1]] = [a[i + 1], a[i]];
+  return a;
+}
+
+function save() { localStorage.setItem("revoice-mos-" + state.rater, JSON.stringify(state)); }
+
+function start() {
+  const rater = $("rater").value.trim();
+  if (!rater) return $("rater").focus();
+  state = JSON.parse(localStorage.getItem("revoice-mos-" + rater) || "null") ||
+          { rater, order: seededShuffle(CONFIG.items, rater), i: 0, answers: [] };
+  $("intro").classList.add("hidden");
+  show();
+}
+
+function show() {
+  if (state.i >= state.order.length) { $("trial").classList.add("hidden"); $("done").classList.remove("hidden"); return; }
+  $("trial").classList.remove("hidden");
+  const item = state.order[state.i];
+  $("progress").textContent = `Clip ${state.i + 1} of ${state.order.length}`;
+  $("bar").style.width = (100 * state.i / state.order.length) + "%";
+  $("ref").src = CONFIG.references[item.clip];
+  $("stim").src = item.src;
+  let played = false;
+  $("stim").onended = () => { played = true; check(); };
+  const form = $("form");
+  form.innerHTML = "";
+  for (const q of CONFIG.questions) {
+    const fs = document.createElement("fieldset");
+    fs.innerHTML = `<legend>${q.text}</legend><div class="scale">` +
+      q.labels.map((lab, k) => `<label><input type="radio" name="${q.id}" value="${k + 1}"><b>${k + 1}</b>${lab}</label>`).join("") +
+      "</div>";
+    form.appendChild(fs);
+  }
+  const check = () => {
+    const all = CONFIG.questions.every((q) => form.querySelector(`input[name=${q.id}]:checked`));
+    $("next").disabled = !(all && played);
+    $("hint").textContent = played ? (all ? "" : "Answer all four questions.") : "Play the dubbed version to the end first.";
+  };
+  form.onchange = check;
+  check();
+  $("next").onclick = (e) => {
+    e.preventDefault();
+    const t = new Date().toISOString();
+    for (const q of CONFIG.questions) {
+      const v = form.querySelector(`input[name=${q.id}]:checked`).value;
+      state.answers.push({ rater: state.rater, stimulus: item.stimulus, repeat: item.repeat ? 1 : 0, question: q.id, score: v, time: t });
+    }
+    state.i++;
+    save();
+    window.scrollTo(0, 0);
+    show();
+  };
+}
+
+$("start").onclick = start;
+$("rater").onkeydown = (e) => { if (e.key === "Enter") start(); };
+$("download").onclick = () => {
+  const head = "rater,stimulus,repeat,question,score,time\n";
+  const rows = state.answers.map((a) => [a.rater, a.stimulus, a.repeat, a.question, a.score, a.time].join(",")).join("\n");
+  const url = URL.createObjectURL(new Blob([head + rows + "\n"], { type: "text/csv" }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: `ratings_${state.rater}.csv` });
+  a.click();
+  URL.revokeObjectURL(url);
+};
+</script>
+</body>
+</html>

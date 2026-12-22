@@ -1,0 +1,11 @@
+1
+00:00:00,600 --> 00:00:03,000
+I waited the whole night for your message.
+
+2
+00:00:03,600 --> 00:00:05,300
+Sorry, my phone's battery was empty.
+
+3
+00:00:05,900 --> 00:00:08,600
+You could have called me this morning too, right?

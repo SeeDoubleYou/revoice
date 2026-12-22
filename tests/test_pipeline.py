@@ -1,0 +1,307 @@
+"""End-to-end runs on a generated clip, with offline engines (no models, no network)."""
+
+import json
+import subprocess
+
+import pytest
+
+from revoice import dub, engines
+from revoice.cli import main
+from revoice.media import load_audio, probe
+
+
+class FakeTranslator(engines.Translator):
+    """Long first candidate, so the fit loop has to shorten; records what it was asked."""
+
+    name = "fake"
+
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.shortened = []
+
+    def name_speakers(self, script):
+        return {"S1": "Kevin"}
+
+    def translate(self, script, lines):
+        return {ln.id: [ln.hint or ln.source, "Short line."] for ln in lines}
+
+    def shorten(self, script, line, current, ratio):
+        self.shortened.append(line.id)
+        return ["Tiny."]
+
+
+def _run(clip, ext_engines=None, **kw):
+    job = dub(clip, "en", source_lang="nl", **kw)
+    job.engine_overrides = {
+        "separator": engines.NoSeparation(job.ctx),
+        "transcriber": engines.SubtitleTranscriber(job.ctx, clip.with_name("clip.nl.srt")),
+        "diarizer": engines.SingleSpeaker(job.ctx),
+        "translator": FakeTranslator(job.ctx),
+        "voice": engines.PlaceholderVoice(job.ctx),
+        **(ext_engines or {}),
+    }
+    return job, job.run()
+
+
+def test_dub_end_to_end_mp4(clip):
+    events = []
+    job, res = _run(clip)
+    out = res.output
+    assert out == clip.with_name("clip.en.mp4") and out.exists()
+    info = probe(out)
+    audio = info.of("audio")
+    assert len(audio) == 2
+    assert audio[0].language == "eng" and audio[0].default
+    assert not audio[1].default
+    assert info.of("subtitle")
+    assert abs(info.duration - probe(clip).duration) < 0.2
+    assert out.with_suffix(".srt").exists()
+
+    script = job.script()
+    kinds = [u.kind for u in script.utterances]
+    assert kinds == ["speech", "speech", "nonverbal"]       # the laugh keeps the original voice
+    assert script.speakers["S1"].name == "Kevin"
+    assert script.utterances[0].hint == "Where did everyone go?"
+    for u in script.speech():
+        assert u.render and u.render.duration <= u.duration + 0.6
+    assert res.dubbed == 2
+
+    manifest = json.loads((job.dir / "bench" / "manifest.yaml").read_text())
+    assert manifest["dubs"][0]["dialogue"].endswith("dub_dialogue.flac")
+    assert len(manifest["segments"]) == 2
+    del events
+
+
+def test_resume_skips_finished_steps_and_reuses_renders(clip):
+    job, _ = _run(clip)
+    renders = {u.id: u.render.key for u in job.script().speech()}
+    seen = []
+    job2 = dub(clip, "en", source_lang="nl", on_event=lambda e: seen.append(e.message))
+    job2.run()
+    assert job2.dir == job.dir
+    assert seen.count("already done (resumed)") == 6
+    # Redo only the voice step: same text, same voice -> same cache keys, nothing re-synthesized.
+    job3 = dub(clip, "en", source_lang="nl")
+    job3.engine_overrides = {"voice": engines.PlaceholderVoice(job3.ctx)}
+    job3.reset_from("voice")
+    job3.run()
+    assert {u.id: u.render.key for u in job3.script().speech()} == renders
+
+
+def test_dub_into_mkv_keeps_subtitles(tmp_path):
+    from conftest import make_clip
+    src = make_clip(tmp_path, ".mp4")
+    mkv = tmp_path / "clip.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-i",
+                    str(tmp_path / "clip.nl.srt"), "-map", "0", "-map", "1", "-c", "copy",
+                    "-metadata:s:s:0", "language=dut", str(mkv)], check=True)
+    src.unlink()
+    job, res = _run(mkv)
+    info = probe(res.output)
+    assert res.output.suffix == ".mkv"
+    langs = [s.language for s in info.of("subtitle")]
+    assert langs[0] == "eng" and "dut" in langs
+    assert [s.title for s in info.of("audio")][0].endswith("(ReVoice AI dub)")
+
+
+def test_original_voice_is_muted_under_dubbed_lines(clip):
+    job, res = _run(clip)
+    dub_track = load_audio(res.output, stream=1, channels=1, sr=16000)[:, 0]
+    orig_dialogue = load_audio(job.dir / "out" / "original_dialogue.flac", channels=1,
+                               sr=16000)[:, 0]
+    dub_voice = load_audio(job.dir / "out" / "dub_dialogue.flac", channels=1, sr=16000)[:, 0]
+    import numpy as np
+    # During line 2 the output should follow the dub voice, not the original voice.
+    a, b = int(3.2 * 16000), int(4.5 * 16000)
+    out = dub_track[a:b]
+    def corr(x, y):
+        n = min(len(x), len(y))
+        return abs(np.corrcoef(x[:n], y[:n])[0, 1])
+    assert corr(out, dub_voice[a:b]) > corr(out, orig_dialogue[a:b])
+
+
+def test_fit_loop_asks_translator_for_shorter_lines(clip):
+    tr_holder = {}
+
+    def make(job):
+        tr = FakeTranslator(job.ctx)
+        tr_holder["tr"] = tr
+        return tr
+
+    job = dub(clip, "en", source_lang="nl")
+    tr = make(job)
+    job.engine_overrides = {
+        "separator": engines.NoSeparation(job.ctx),
+        "transcriber": engines.SubtitleTranscriber(job.ctx, clip.with_name("clip.nl.srt")),
+        "diarizer": engines.SingleSpeaker(job.ctx),
+        "translator": tr,
+        "voice": engines.PlaceholderVoice(job.ctx),
+    }
+    # Make every first candidate absurdly long so it cannot fit.
+    tr.translate = lambda script, lines: {
+        ln.id: [" ".join(["word"] * 30), "Short line."] for ln in lines}
+    job.run()
+    texts = [u.translation for u in job.script().speech()]
+    assert all(len(t.split()) <= 3 for t in texts), texts
+
+
+def test_cli_estimate_and_doctor(clip, capsys):
+    assert main([str(clip), "--to", "en", "--from", "nl", "--estimate"]) == 0
+    out = capsys.readouterr().out
+    assert "clip.en.mp4" in out and "voice" in out
+    assert main(["doctor", "--to", "nl"]) == 0
+    assert "chatterbox" in capsys.readouterr().out
+
+
+def test_cli_full_run_with_engine_flags(clip, capsys):
+    code = main([str(clip), "--to", "English", "--from", "nl",
+                 "--engine", "voice=placeholder", "--engine", "translator=hints",
+                 "--engine", "separator=none", "--engine", "transcriber=subtitles",
+                 "--engine", "diarizer=single"])
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert "Done in" in out and clip.with_name("clip.en.mp4").exists()
+
+
+def test_cli_rejects_same_language(clip, capsys):
+    code = main([str(clip), "--to", "nl", "--from", "nl", "--engine", "voice=placeholder",
+                 "--engine", "separator=none", "--engine", "transcriber=subtitles",
+                 "--engine", "diarizer=single", "--engine", "translator=hints"])
+    assert code == 1
+    assert "already in Dutch" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", ["Klingon"])
+def test_cli_unknown_language(clip, bad, capsys):
+    assert main([str(clip), "--to", bad]) == 2
+
+
+FAKE_TORCH = """
+class _cuda:
+    @staticmethod
+    def is_available():
+        return False
+cuda = _cuda()
+"""
+
+FAKE_CHATTERBOX = """
+import numpy as np
+
+class _T:
+    def __init__(self, a): self.a = a
+    def squeeze(self, i): return self
+    def clamp(self, lo, hi): return _T(np.clip(self.a, lo, hi))
+    def cpu(self): return self
+    def numpy(self): return self.a
+
+class ChatterboxMultilingualTTS:
+    sr = 24000
+    calls = []
+    @classmethod
+    def from_pretrained(cls, device):
+        return cls()
+    def generate(self, text, language_id, audio_prompt_path=None, exaggeration=0.5,
+                 cfg_weight=0.5):
+        assert language_id == "en" and 0.3 <= exaggeration <= 0.8
+        n = int(0.25 * len(text.split()) * self.sr)
+        t = np.arange(n) / self.sr
+        return _T(0.2 * np.sin(2 * np.pi * 150 * t))
+"""
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="uses a shell wrapper")
+def test_chatterbox_engine_talks_to_worker(clip, tmp_path, monkeypatch):
+    """The real worker script, with stand-ins for torch and chatterbox."""
+    import sys
+    fake = tmp_path / "fake_site"
+    (fake / "chatterbox").mkdir(parents=True)
+    (fake / "torch").mkdir()
+    (fake / "torch" / "__init__.py").write_text(FAKE_TORCH)
+    (fake / "chatterbox" / "__init__.py").write_text("")
+    (fake / "chatterbox" / "mtl_tts.py").write_text(FAKE_CHATTERBOX)
+    wrapper = tmp_path / "py.sh"
+    wrapper.write_text(f"#!/bin/sh\nPYTHONPATH={fake} exec {sys.executable} \"$@\"\n")
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("REVOICE_CHATTERBOX_PYTHON", str(wrapper))
+    assert engines.ChatterboxVoice.check() is None
+    job = dub(clip, "en", source_lang="nl")
+    voice = engines.ChatterboxVoice(job.ctx)
+    _, res = _run(clip, {"voice": voice})
+    assert res.dubbed == 2
+    assert voice._proc is None      # cleaned up after the voice step
+    assert all(u.render.engine == "chatterbox" for u in job.script().speech())
+
+
+class _Msg:
+    def __init__(self, payload):
+        self.stop_reason = "end_turn"
+        self.content = [type("B", (), {"type": "text", "text": json.dumps(payload)})()]
+
+
+class _FakeClaude:
+    def __init__(self):
+        self.calls = []
+        self.beta = type("Beta", (), {})()
+        self.beta.messages = self
+
+    def create(self, **kw):
+        self.calls.append(kw)
+        task = kw["messages"][0]["content"]
+        schema = kw["output_config"]["format"]["schema"]
+        if "glossary" in schema["properties"]:
+            return _Msg({"glossary": [{"term": "Parijs", "translation": "Paris"}],
+                         "address": [], "speaker_names": [{"speaker": "S1", "name": "Kevin"}]})
+        if "lines" in schema["properties"]:
+            import re
+            ids = re.findall(r"- id (\S+) \|", task)
+            return _Msg({"lines": [{"id": i, "candidates": [f"Line {i} long version here",
+                                                            f"Line {i}"]} for i in ids]})
+        return _Msg({"candidates": ["Short."]})
+
+
+def test_claude_translator_request_shape(clip, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    job = dub(clip, "en", source_lang="nl")
+    tr = engines.ClaudeTranslator(job.ctx)
+    fake = _FakeClaude()
+    tr.client = fake
+    _, res = _run(clip, {"translator": tr})
+    first = fake.calls[0]
+    assert first["model"] == "claude-opus-5-5"
+    assert first["fallbacks"] == "default"
+    assert first["system"][1]["cache_control"] == {"type": "ephemeral"}
+    assert "Waar is iedereen gebleven?" in first["system"][1]["text"]
+    chunk = fake.calls[1]["messages"][0]["content"]
+    assert "subtitle hint: Where did everyone go?" in chunk
+    assert "Parijs -> Paris" in fake.calls[1]["system"][1]["text"]
+    script = job.script()
+    assert script.speakers["S1"].name == "Kevin"
+    assert all(u.translation for u in script.speech())
+
+
+def test_elevenlabs_voice_flow(clip, monkeypatch, tmp_path):
+    """Clone per speaker, synthesize per line, delete the clones afterwards (HTTP mocked)."""
+    import subprocess
+    from revoice.engines import voice as voice_mod
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "k")
+    mp3 = tmp_path / "tone.mp3"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "sine=frequency=200:duration=0.8", str(mp3)], check=True)
+    calls = []
+
+    def fake_request_json(method, url, **kw):
+        calls.append((method, url))
+        return {"voice_id": "v123"}
+
+    def fake_request(method, url, **kw):
+        calls.append((method, url))
+        return mp3.read_bytes() if method == "POST" else b""
+
+    monkeypatch.setattr(voice_mod, "request_json", fake_request_json)
+    monkeypatch.setattr(voice_mod, "request", fake_request)
+    job = dub(clip, "en", source_lang="nl")
+    _, res = _run(clip, {"voice": engines.ElevenLabsVoice(job.ctx)})
+    assert res.dubbed == 2
+    assert ("POST", "https://api.elevenlabs.io/v1/voices/add") in calls
+    assert sum(1 for m, u in calls if "/text-to-speech/v123" in u) == 2
+    assert ("DELETE", "https://api.elevenlabs.io/v1/voices/v123") in calls
