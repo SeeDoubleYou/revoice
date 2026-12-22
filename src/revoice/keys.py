@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 
+from .atomic import replace
+
 KEYS = {
     "ANTHROPIC_API_KEY": "Claude (translation)",
     "HF_TOKEN": "Hugging Face (telling voices apart)",
@@ -47,7 +49,7 @@ def write_private(path: Path, text: str) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
-    os.replace(tmp, path)
+    replace(tmp, path)
 
 
 def save(name: str, value: str) -> None:

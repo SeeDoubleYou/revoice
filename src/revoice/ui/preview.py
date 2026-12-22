@@ -13,6 +13,7 @@ import threading
 from pathlib import Path
 
 from .. import media
+from ..atomic import replace
 
 CLIP_SECONDS = 20
 KEEP = 60                       # clips kept per job, newest first
@@ -46,7 +47,7 @@ def clip(job_dir: Path, video: Path, sound: Path, index: int, track: str) -> Pat
         if proc.returncode != 0:
             part.unlink(missing_ok=True)
             raise media.MediaError(proc.stderr.decode("utf-8", "replace")[-400:])
-        os.replace(part, out)
+        replace(part, out)
         _prune(out.parent)
     return out
 

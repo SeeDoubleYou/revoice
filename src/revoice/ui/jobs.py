@@ -8,7 +8,6 @@ notes (status, error, the request itself) next to it in `ui.json`.
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -19,6 +18,7 @@ from bisect import bisect_left
 from dataclasses import fields
 from pathlib import Path
 
+from ..atomic import read_text, replace
 from ..events import STEPS
 from ..keys import home
 from ..languages import LANGUAGES, resolve
@@ -46,7 +46,7 @@ def uploads_root() -> Path:
 
 def _read_json(path: Path) -> dict:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(read_text(path))
     except (OSError, ValueError):
         return {}
 
@@ -54,7 +54,7 @@ def _read_json(path: Path) -> dict:
 def _write_json(path: Path, data: dict) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    replace(tmp, path)
 
 
 class Worker:

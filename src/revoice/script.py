@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from .atomic import read_text, replace
+
 
 @dataclass
 class Word:
@@ -117,11 +119,11 @@ class Script:
         path = Path(path)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, path)   # atomic, so a crash never leaves half a script
+        replace(tmp, path)   # atomic, so a crash never leaves half a script
 
     @classmethod
     def load(cls, path: str | os.PathLike) -> "Script":
-        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+        return cls.from_dict(json.loads(read_text(path)))
 
 
 def _known(cls: type, data: dict[str, Any]) -> dict[str, Any]:

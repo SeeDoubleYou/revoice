@@ -46,7 +46,7 @@ class Client:
             d = self("GET", f"jobs/{job}")
             if d["status"] in statuses:
                 return d
-            assert d["status"] in ("queued", "running", "pausing"), d
+            assert d["status"] in ("queued", "running", "pausing"), (d["status"], d["error"])
             time.sleep(0.1)
         raise AssertionError(f"still {d['status']}")
 

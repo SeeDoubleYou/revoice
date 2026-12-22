@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from . import dsp, engines, media
+from .atomic import read_text, replace
 from .events import Event, Listener, Progress
 from .languages import LANGUAGES, from_container_tag, resolve
 from .options import LOUDNESS_PRESETS, Options
@@ -97,14 +98,14 @@ class Job:
 
     def _load_state(self) -> dict:
         if self.state_path.exists():
-            return json.loads(self.state_path.read_text())
+            return json.loads(read_text(self.state_path))
         return {"input": str(self.input), "created": time.time(), "done": [], "engines": {}}
 
     def _save_state(self) -> None:
         self.state["options"] = self.options.to_dict()
         tmp = self.state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.state, indent=1))
-        os.replace(tmp, self.state_path)
+        replace(tmp, self.state_path)
 
     def _done(self, stage: str) -> bool:
         return stage in self.state["done"]
@@ -454,7 +455,7 @@ class Job:
                 # Write aside, then rename: a paused run must not leave half a take behind.
                 part = raw_path.with_name(raw_path.stem + ".part.wav")
                 eng.synthesize(text, spk, u, self._orig_slice(u), part)
-                os.replace(part, raw_path)
+                replace(part, raw_path)
             raw = dsp.trim_silence(media.load_audio(raw_path, channels=1), SR)
             raw_dur = len(raw) / SR
             # Learn this voice's real speaking rate, to predict lengths better for later lines.
@@ -577,7 +578,7 @@ class Job:
             media.mux(video=self.input, dub_audio=final, out=part, info=info, lang_iso3=lang.iso3,
                       lang_name=lang.native, srt=srt,
                       keep_original_audio=self.options.keep_original_audio)
-            os.replace(part, out)
+            replace(part, out)
         finally:
             part.unlink(missing_ok=True)
         self.state["output"] = str(out)
