@@ -18,7 +18,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - if: runner.os != 'macOS'
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - if: runner.os == 'Windows'
         uses: FedericoCarboni/setup-ffmpeg@v3
       # setup-ffmpeg only ships x64 builds; macOS runners are arm64.
       - if: runner.os == 'macOS'
