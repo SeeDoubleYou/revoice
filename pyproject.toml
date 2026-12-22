@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "revoice"
+version = "0.1.0"
+description = "Dub a video into another language with the original actors' cloned voices."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary, personal use" }
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+# Translation with Claude (default translator; needs ANTHROPIC_API_KEY or `ant auth login`).
+claude = ["anthropic>=0.75"]
+# Local engines for an NVIDIA GPU (or a slow CPU run). Install PyTorch with CUDA first:
+# https://pytorch.org/get-started/locally/  The local voice engine (Chatterbox) pins an older
+# PyTorch, so it goes in its own environment: `revoice setup chatterbox`.
+local = [
+    "anthropic>=0.75",
+    "demucs>=4.1",
+    "faster-whisper>=1.1",
+    "pyannote.audio>=4.0",
+]
+# Paid engines only, for machines without a GPU (ElevenLabs, AudioShake via plain HTTPS).
+premium = ["anthropic>=0.75"]
+test = ["pytest>=7"]
+
+[project.scripts]
+revoice = "revoice.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

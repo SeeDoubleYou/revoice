@@ -1,0 +1,98 @@
+import numpy as np
+import pytest
+
+from revoice import dsp, engines
+from revoice.languages import resolve
+from revoice.pipeline import _split_by_speaker
+from revoice.script import Render, Script, Utterance, Word
+from revoice.subtitles import overlapping_text, parse_srt, strip_sdh
+
+
+def test_resolve_language_aliases():
+    for v in ("nl", "NL", "Dutch", "Nederlands", "nld", "dut", "nl-BE"):
+        assert resolve(v).code == "nl"
+    assert resolve("English").iso3 == "eng"
+    with pytest.raises(ValueError):
+        resolve("Klingon")
+
+
+def test_parse_srt_strips_tags_and_dialogue_dashes():
+    cues = parse_srt("1\n00:00:01,000 --> 00:00:02,500\n<i>- Hello</i>\n- there\n\n"
+                     "2\n00:00:03.000 --> 00:00:04.000\nKEVIN: [GASPS] Hi\n")
+    assert [c.text for c in cues] == ["Hello there", "KEVIN: [GASPS] Hi"]
+    assert cues[0].start == 1.0 and cues[0].end == 2.5
+    assert strip_sdh(cues[1].text) == "Hi"
+
+
+def test_overlapping_text_dedupes():
+    cues = parse_srt("1\n00:00:01,000 --> 00:00:04,000\nA long cue\n")
+    assert overlapping_text(cues, 1.0, 2.0) == "A long cue"
+    assert overlapping_text(cues, 5.0, 6.0) == ""
+
+
+def test_script_roundtrip(tmp_path):
+    s = Script(source_lang="en", target_lang="nl", duration=10)
+    s.speaker("A").name = "Kevin"
+    s.utterances.append(Utterance("1", 1.0, 2.0, "A", "Hi", [Word("Hi", 1.0, 1.4)],
+                                  translation="Hoi",
+                                  render=Render("lines/1.wav", "k", 0.5, 0.5, 1.0, "x")))
+    s.save(tmp_path / "s.json")
+    t = Script.load(tmp_path / "s.json")
+    assert t.speakers["A"].name == "Kevin"
+    assert t.utterances[0].words[0].text == "Hi"
+    assert t.utterances[0].render.engine == "x"
+
+
+def test_gap_after():
+    s = Script(duration=10)
+    s.utterances = [Utterance("1", 0, 1, "A", "a"), Utterance("2", 1.5, 2, "B", "b")]
+    assert s.gap_after(s.utterances[0]) == pytest.approx(0.5)
+    assert s.gap_after(s.utterances[1]) == pytest.approx(8.0)
+
+
+def test_split_by_speaker_splits_on_turn_change():
+    seg = engines.Segment(0, 4, "hi there how are you",
+                          [("hi", 0, .5), ("there", .5, 1), ("how", 2, 2.5), ("are", 2.5, 3),
+                           ("you", 3, 3.5)])
+    out = _split_by_speaker([seg], [(0, 1.5, "A"), (1.5, 4, "B")])
+    assert [(o.speaker, o.text) for o in out] == [("A", "hi there"), ("B", "how are you")]
+
+
+def test_trim_silence():
+    sr = 48000
+    x = np.zeros(sr, np.float32)
+    x[sr // 4: sr // 2] = 0.5
+    y = dsp.trim_silence(x, sr, pad=0)
+    assert abs(len(y) - sr // 4) < sr * 0.02
+
+
+def test_singing_detector_tells_held_notes_from_gliding_pitch():
+    sr = 16000
+    t = np.arange(int(sr * 2.0)) / sr
+    held = 0.3 * np.sin(2 * np.pi * np.where(t < 1, 220, 247) * t)          # two held notes
+    glide_f = 150 + 60 * np.sin(2 * np.pi * 3 * t)                          # speech-like glide
+    glide = 0.3 * np.sin(2 * np.pi * np.cumsum(glide_f) / sr)
+    silence = np.zeros_like(t)
+    assert dsp.looks_sung(held, silence, sr)
+    assert not dsp.looks_sung(glide, silence, sr)
+    assert dsp.looks_sung(glide, silence, sr, text="♪ la la ♪")
+
+
+def test_choose_explicit_unavailable_engine_explains_fix(monkeypatch):
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    with pytest.raises(engines.EngineUnavailable, match="ELEVENLABS_API_KEY"):
+        engines.choose("voice", "elevenlabs", "standard", "nl")
+
+
+def test_choose_never_autopicks_placeholder_voice(monkeypatch):
+    for name in ("ELEVENLABS_API_KEY",):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(engines.ChatterboxVoice, "check", classmethod(lambda c, ctx=None: "x"))
+    with pytest.raises(engines.EngineUnavailable):
+        engines.choose("voice", "auto", "standard", "nl")
+
+
+def test_premium_prefers_paid_engines(monkeypatch):
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "k")
+    cls, _ = engines.choose("voice", "auto", "premium", "nl")
+    assert cls.name == "elevenlabs"

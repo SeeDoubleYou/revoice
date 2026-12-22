@@ -1,0 +1,661 @@
+"""The dubbing pipeline: `dub(file, "nl").run()` turns a video into a new file with a dubbed track.
+
+Each step saves what it made in the job directory and marks itself done, so a stopped run picks up
+where it left off, and a single changed line re-renders alone (renders are keyed by their inputs).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from . import dsp, engines, media
+from .events import Event, Listener, Progress
+from .languages import LANGUAGES, from_container_tag, resolve
+from .options import LOUDNESS_PRESETS, Options
+from .script import Render, Script, Utterance, Word
+from .subtitles import Cue, find_subtitles, overlapping_text, read_srt, write_srt
+
+SR = media.SR
+STAGES = ["prepare", "separate", "transcribe", "translate", "voice", "mix"]
+
+
+def default_jobs_root() -> Path:
+    return Path(os.environ.get("REVOICE_HOME", Path.home() / ".revoice")) / "jobs"
+
+
+def detect_device(requested: str = "auto") -> str:
+    if requested != "auto":
+        return requested
+    try:
+        import torch
+    except ImportError:
+        return "cpu"
+    if torch.cuda.is_available():
+        return "cuda"
+    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+@dataclass
+class Result:
+    output: Path
+    job_dir: Path
+    lines: int
+    dubbed: int
+    flagged: int
+    speakers: int
+    seconds: float
+    engines: dict[str, str] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+
+
+class Job:
+    """One dub of one file into one language. Create with `dub()`; call `run()`."""
+
+    def __init__(self, input_path: str | os.PathLike, options: Options,
+                 listeners: list[Listener] | None = None):
+        self.input = Path(input_path).expanduser().resolve()
+        if not self.input.is_file():
+            raise FileNotFoundError(self.input)
+        options.target_lang = resolve(options.target_lang).code
+        if options.source_lang:
+            options.source_lang = resolve(options.source_lang).code
+        options.validate()
+        self.options = options
+        self.progress = Progress(listeners)
+        self.dir = Path(options.work_dir) if options.work_dir else default_jobs_root() / self._id()
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.state_path = self.dir / "job.json"
+        self.state = self._load_state()
+        self.warnings: list[str] = []
+        self.device = detect_device(options.device)
+        self.ctx = engines.Context(options=options, job_dir=self.dir, progress=self.progress,
+                                   device=self.device)
+        # Test hook and power-user hook: pass engine instances to skip automatic choice.
+        self.engine_overrides: dict[str, engines.Engine] = {}
+
+    # ---- job bookkeeping -----------------------------------------------------------------------
+
+    def _id(self) -> str:
+        st = self.input.stat()
+        key = f"{self.input}|{st.st_size}|{int(st.st_mtime)}|{self.options.target_lang}"
+        slug = re.sub(r"[^A-Za-z0-9]+", "-", self.input.stem).strip("-")[:40] or "job"
+        return f"{slug}-{self.options.target_lang}-{hashlib.sha1(key.encode()).hexdigest()[:8]}"
+
+    def _load_state(self) -> dict:
+        if self.state_path.exists():
+            return json.loads(self.state_path.read_text())
+        return {"input": str(self.input), "created": time.time(), "done": [], "engines": {}}
+
+    def _save_state(self) -> None:
+        self.state["options"] = self.options.to_dict()
+        tmp = self.state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state, indent=1))
+        os.replace(tmp, self.state_path)
+
+    def _done(self, stage: str) -> bool:
+        return stage in self.state["done"]
+
+    def _mark(self, stage: str) -> None:
+        if stage not in self.state["done"]:
+            self.state["done"].append(stage)
+        self._save_state()
+
+    def reset_from(self, stage: str) -> None:
+        """Forget `stage` and everything after it, so the next run redoes them."""
+        i = STAGES.index(stage)
+        self.state["done"] = [s for s in self.state["done"] if STAGES.index(s) < i]
+        self._save_state()
+
+    @property
+    def script_path(self) -> Path:
+        return self.dir / "script.json"
+
+    def script(self) -> Script:
+        return Script.load(self.script_path)
+
+    def _warn(self, step: str, msg: str) -> None:
+        self.warnings.append(msg)
+        self.progress.warn(step, msg)
+
+    def _engine(self, stage: str, step: str, lang: str | None = None):
+        if stage in self.engine_overrides:
+            eng = self.engine_overrides[stage]
+            self.state["engines"][stage] = eng.name
+            return eng
+        requested = getattr(self.options, stage)
+        cls, notes = engines.choose(stage, requested, self.options.quality, lang, self.ctx)
+        if cls.tier == "fallback":
+            better = f" Better options: {'; '.join(notes)}" if notes else ""
+            self._warn(step, f"Using '{cls.name}' for {stage}: {cls.description}.{better}")
+        self.state["engines"][stage] = cls.name
+        return cls(self.ctx)
+
+    # ---- run -----------------------------------------------------------------------------------
+
+    def run(self) -> Result:
+        started = time.monotonic()
+        media.require_ffmpeg()
+        for stage in STAGES:
+            if self._done(stage):
+                self.progress.emit(stage, 1.0, "already done (resumed)")
+                continue
+            self.progress.emit(stage, 0.0)
+            getattr(self, f"_stage_{stage}")()
+            self._mark(stage)
+            self.progress.emit(stage, 1.0)
+        s = self.script()
+        out = Path(self.state["output"])
+        res = Result(output=out, job_dir=self.dir, lines=len(s.utterances),
+                     dubbed=sum(1 for u in s.utterances if u.dubbed and u.render),
+                     flagged=sum(1 for u in s.utterances if u.flags),
+                     speakers=len(s.speakers), seconds=time.monotonic() - started,
+                     engines=dict(self.state["engines"]), warnings=self.warnings)
+        self.progress.emit("mix", 1.0, f"wrote {out}", kind="done", output=str(out))
+        return res
+
+    # ---- 1. prepare ----------------------------------------------------------------------------
+
+    def _stage_prepare(self) -> None:
+        info = media.probe(self.input)
+        stream = media.pick_audio_stream(info, self.options.source_lang)
+        tag_lang = from_container_tag(stream.language)
+        self.state["media"] = {"duration": info.duration, "audio_stream": stream.index,
+                               "audio_channels": stream.channels,
+                               "audio_lang": tag_lang.code if tag_lang else None,
+                               "has_video": info.has_video}
+        self.progress.emit("prepare", 0.2, f"decoding audio track {stream.index}")
+        audio = media.load_audio(self.input, stream=stream.index, channels=2)
+        media.save_audio(self.dir / "audio" / "original.wav", audio)
+        subs = find_subtitles(self.input, info, self.dir / "subs")
+        for extra in self.options.subs:
+            p = Path(extra)
+            lang = _lang_of_sub(p) or self.options.target_lang
+            subs[lang] = p
+        self.state["subtitles"] = {k: str(v) for k, v in subs.items()}
+        if subs:
+            self.progress.info("prepare", "subtitles found: " + ", ".join(sorted(subs)))
+
+    # ---- 2. separate ---------------------------------------------------------------------------
+
+    def _stage_separate(self) -> None:
+        sep = self._engine("separator", "separate")
+        self.progress.emit("separate", 0.02, f"using {sep.name}")
+        stems = sep.separate(self.dir / "audio" / "original.wav", self.dir / "stems")
+        self.state["stems"] = {"dialogue": str(stems.dialogue), "background": str(stems.background)}
+
+    # ---- 3. transcribe -------------------------------------------------------------------------
+
+    def _source_lang_hint(self) -> str | None:
+        return self.options.source_lang or self.state["media"].get("audio_lang")
+
+    def _stage_transcribe(self) -> None:
+        dialogue = Path(self.state["stems"]["dialogue"])
+        src_hint = self._source_lang_hint()
+        subs = {k: Path(v) for k, v in self.state.get("subtitles", {}).items()}
+        tr = self.engine_overrides.get("transcriber")
+        if tr is None:
+            tr = self._engine("transcriber", "transcribe")
+            if isinstance(tr, engines.SubtitleTranscriber):
+                tr.srt = subs.get(src_hint) if src_hint else _pick_source_sub(subs, self.options)
+        self.state["engines"]["transcriber"] = tr.name
+        self.progress.emit("transcribe", 0.02, f"using {tr.name}")
+        transcript = tr.transcribe(dialogue, src_hint)
+        source = transcript.language or src_hint
+        if not source:
+            raise RuntimeError("Could not tell the source language; pass --from (e.g. --from en)")
+        source = resolve(source).code
+        if source == self.options.target_lang:
+            raise RuntimeError(f"The audio is already in {LANGUAGES[source].name}. Pick another "
+                               "--to language, or --from if detection was wrong.")
+
+        # Speakers.
+        turns: list[tuple[float, float, str]] = []
+        if not transcript.has_speakers:
+            dia = self.engine_overrides.get("diarizer") or self._engine("diarizer", "transcribe")
+            self.state["engines"]["diarizer"] = dia.name
+            self.progress.emit("transcribe", 0.75, f"telling voices apart ({dia.name})")
+            turns = dia.diarize(dialogue)
+        else:
+            self.state["engines"]["diarizer"] = "transcript"
+
+        script = Script(source_lang=source, target_lang=self.options.target_lang,
+                        duration=self.state["media"]["duration"])
+        for seg in _split_by_speaker(transcript.segments, turns):
+            if not seg.text.strip():
+                continue
+            spk = seg.speaker or "S1"
+            utt = Utterance(id=str(len(script.utterances) + 1), start=round(seg.start, 3),
+                            end=round(seg.end, 3), speaker=spk, text=seg.text.strip(),
+                            words=[Word(w, round(s, 3), round(e, 3)) for w, s, e in seg.words])
+            script.speaker(spk)
+            script.utterances.append(utt)
+
+        # Subtitle hints for the target language.
+        hint_path = subs.get(self.options.target_lang)
+        if hint_path:
+            cues = read_srt(hint_path)
+            for u in script.utterances:
+                u.hint = overlapping_text(cues, u.start, u.end) or None
+
+        self._classify_lines(script, dialogue)
+        self._build_voice_refs(script, dialogue)
+        script.save(self.script_path)
+        n_speech = len(script.speech())
+        self.progress.info("transcribe", f"{n_speech} lines, {len(script.speakers)} voices, "
+                                         f"source {LANGUAGES[source].name}")
+
+    def _classify_lines(self, script: Script, dialogue: Path) -> None:
+        """Mark sung lines (kept in the original language in v1) and non-verbal sounds."""
+        bg_path = Path(self.state["stems"]["background"])
+        for i, u in enumerate(script.utterances):
+            if not re.search(r"\w", u.text) or re.fullmatch(
+                    r"(?i)[\s,.!?-]*((ha|he|hah|heh|hm+|uh+|um+|ah+|oh+|oo+h|aw+|ugh|whoa)[\s,.!?-]*)+",
+                    u.text):
+                u.kind = "nonverbal"
+                continue
+            voice = media.load_audio(dialogue, channels=1, sr=16_000, start=u.start, end=u.end)
+            bg = media.load_audio(bg_path, channels=1, sr=16_000, start=u.start, end=u.end)
+            if dsp.looks_sung(voice[:, 0], bg[:, 0], 16_000, u.text):
+                u.kind = "song"
+            if i % 20 == 0:
+                self.progress.emit("transcribe", 0.85 + 0.1 * i / max(1, len(script.utterances)))
+
+    def _build_voice_refs(self, script: Script, dialogue: Path) -> None:
+        """Per speaker, the cleanest 20 to 90 s of their speech: lines of 2 to 12 s with the least
+        music and effects underneath, joined with short pauses."""
+        bg_path = Path(self.state["stems"]["background"])
+        by_spk: dict[str, list[tuple[float, Utterance]]] = {}
+        for u in script.speech():
+            if not 1.0 <= u.duration <= 15.0:
+                continue
+            v = media.load_audio(dialogue, channels=1, start=u.start, end=u.end)
+            b = media.load_audio(bg_path, channels=1, start=u.start, end=u.end)
+            clean = dsp.active_rms_db(v, SR) - dsp.rms_db(b)        # higher = cleaner
+            by_spk.setdefault(u.speaker, []).append((clean, u))
+        for spk_id, spk in script.speakers.items():
+            cands = sorted(by_spk.get(spk_id, []), key=lambda t: -t[0])
+            if not cands:   # very short parts: use whatever they said
+                cands = [(0.0, u) for u in script.speech() if u.speaker == spk_id]
+            parts, total = [], 0.0
+            for _, u in cands:
+                a = media.load_audio(dialogue, channels=1, start=u.start, end=u.end)
+                parts += [dsp.fade(a, SR), np.zeros((int(0.3 * SR), 1), np.float32)]
+                total += u.duration
+                if total >= 90:
+                    break
+            if not parts:
+                continue
+            ref = np.concatenate(parts)
+            ref *= 10 ** ((-20 - dsp.active_rms_db(ref, SR)) / 20)     # -20 dBFS speech level
+            rel = Path("voices") / f"{_safe(spk_id)}.wav"
+            media.save_audio(self.dir / rel, np.clip(ref, -1, 1))
+            spk.voice_ref, spk.voice_ref_seconds = str(rel), round(total, 1)
+
+    # ---- 4. translate --------------------------------------------------------------------------
+
+    def _stage_translate(self) -> None:
+        script = self.script()
+        tr = self._engine("translator", "translate")
+        self.progress.emit("translate", 0.02, f"using {tr.name}")
+        try:
+            names = tr.name_speakers(script)
+        except Exception as e:  # naming is a nicety; never fail the run on it
+            names = {}
+            self._warn("translate", f"could not name characters: {e}")
+        for spk_id, name in names.items():
+            if spk_id in script.speakers and name:
+                script.speakers[spk_id].name = name
+        todo = [u for u in script.speech() if not u.locked and not u.translation]
+        if todo:
+            reqs = [self._line_request(script, u) for u in todo]
+            cands = tr.translate(script, reqs)
+            for u in todo:
+                u.candidates = cands.get(u.id, [])
+                u.translation = self._pick_candidate(script, u, u.candidates)
+                if not u.translation:
+                    u.flags.append("untranslated: original voice kept")
+        script.save(self.script_path)
+        self._translator = tr
+
+    def _line_request(self, script: Script, u: Utterance) -> engines.LineRequest:
+        name = script.speakers[u.speaker].name if u.speaker in script.speakers else u.speaker
+        return engines.LineRequest(id=u.id, speaker=name, source=u.text,
+                                   seconds=round(u.duration, 2), hint=u.hint)
+
+    def _wps(self, script: Script, u: Utterance) -> float:
+        spk = script.speakers.get(u.speaker)
+        if spk and spk.words_per_second:
+            return spk.words_per_second
+        lang = script.target_lang or self.options.target_lang
+        return LANGUAGES[lang].words_per_second if lang in LANGUAGES else 2.8
+
+    def predict_seconds(self, script: Script, u: Utterance, text: str) -> float:
+        return _count_words(text) / self._wps(script, u)
+
+    def _pick_candidate(self, script: Script, u: Utterance, cands: list[str]) -> str | None:
+        """The first (most natural) candidate predicted to fit, else the shortest."""
+        if not cands:
+            return None
+        budget = u.duration + min(script.gap_after(u), 0.4)
+        for c in cands:
+            if self.predict_seconds(script, u, c) <= budget * 1.05:
+                return c
+        return min(cands, key=lambda c: self.predict_seconds(script, u, c))
+
+    # ---- 5. voice ------------------------------------------------------------------------------
+
+    def _stage_voice(self) -> None:
+        script = self.script()
+        lang = script.target_lang
+        eng = self._engine("voice", "voice", lang)
+        translator = getattr(self, "_translator", None)
+        if translator is None:      # resumed run: the translator is only needed to shorten lines
+            try:
+                translator = self._engine("translator", "translate")
+            except engines.EngineUnavailable:
+                translator = None
+        self.progress.emit("voice", 0.01, f"using {eng.name}")
+        for spk in script.speakers.values():
+            if spk.voice_ref:
+                eng.prepare_speaker(spk, self.dir / spk.voice_ref)
+        lines = [u for u in script.speech() if u.translation]
+        try:
+            for i, u in enumerate(lines):
+                self._render_line(script, u, eng, translator)
+                if i % 10 == 9:
+                    script.save(self.script_path)   # resume point
+                self.progress.emit("voice", (i + 1) / max(1, len(lines)),
+                                   f"line {i + 1} of {len(lines)}")
+        finally:
+            script.save(self.script_path)
+            if hasattr(eng, "cleanup"):
+                eng.cleanup()
+
+    def _orig_slice(self, u: Utterance) -> Path:
+        p = self.dir / "lines" / "orig" / f"{_safe(u.id)}.wav"
+        if not p.exists():
+            a = media.load_audio(self.state["stems"]["dialogue"], channels=1,
+                                 start=u.start, end=u.end)
+            media.save_audio(p, a)
+        return p
+
+    def _render_key(self, script: Script, u: Utterance, text: str, eng) -> str:
+        spk = script.speakers.get(u.speaker)
+        h = hashlib.sha1()
+        for part in (text, u.speaker, spk.voice_ref if spk else "", eng.cache_tag(),
+                     f"{u.start:.3f}-{u.end:.3f}", self.options.target_lang):
+            h.update(str(part).encode() + b"\0")
+        return h.hexdigest()[:16]
+
+    def _render_line(self, script: Script, u: Utterance, eng, translator) -> None:
+        spk = script.speaker(u.speaker)
+        attempts = 0
+        text = u.translation or ""
+        while True:
+            key = self._render_key(script, u, text, eng)
+            if u.render and u.render.key == key and (self.dir / u.render.path).exists():
+                return
+            raw_path = self.dir / "lines" / "raw" / f"{_safe(u.id)}-{key}.wav"
+            if not raw_path.exists():
+                raw_path.parent.mkdir(parents=True, exist_ok=True)
+                eng.synthesize(text, spk, u, self._orig_slice(u), raw_path)
+            raw = dsp.trim_silence(media.load_audio(raw_path, channels=1), SR)
+            raw_dur = len(raw) / SR
+            # Learn this voice's real speaking rate, to predict lengths better for later lines.
+            words = _count_words(text)
+            if raw_dur > 0.5 and words:
+                rate = words / raw_dur
+                spk.words_per_second = (rate if spk.words_per_second is None
+                                        else 0.8 * spk.words_per_second + 0.2 * rate)
+            slot = u.duration
+            spill = min(script.gap_after(u) * 0.8, 0.5)
+            tempo = raw_dur / slot if slot > 0 else 1.0
+            fits_with_spill = raw_dur <= slot + spill
+            if tempo <= 1.0 or fits_with_spill:
+                tempo = max(tempo, self.options.max_slowdown) if tempo < 0.75 else 1.0
+                break
+            if tempo <= self.options.max_speedup:
+                break
+            # Too long: ask for a shorter line, then fall back to a faster read.
+            shorter: list[str] = []
+            if translator is not None and attempts < self.options.max_retranslate \
+                    and not u.locked:
+                try:
+                    shorter = translator.shorten(script, self._line_request(script, u), text,
+                                                 tempo)
+                except Exception as e:
+                    self._warn("voice", f"line {u.id}: could not shorten ({e})")
+            options = [c for c in shorter + u.candidates
+                       if self.predict_seconds(script, u, c) <
+                       self.predict_seconds(script, u, text) * 0.97]
+            if attempts < self.options.max_retranslate and options:
+                attempts += 1
+                text = min(options, key=lambda c: abs(self.predict_seconds(script, u, c) - slot))
+                u.translation = text
+                if text not in u.candidates:
+                    u.candidates.append(text)
+                continue
+            tempo = min(tempo, 1.3)
+            if "rushed" not in u.flags:
+                u.flags.append("rushed: spoken faster than natural to fit")
+            break
+        fitted_path = self.dir / "lines" / f"{_safe(u.id)}-{key}.wav"
+        trimmed = self.dir / "lines" / "raw" / f"{_safe(u.id)}-{key}.trim.wav"
+        media.save_audio(trimmed, raw)
+        media.time_stretch(trimmed, fitted_path, tempo)
+        trimmed.unlink(missing_ok=True)
+        dur = media.duration_of(fitted_path)
+        if dur > u.duration + spill + 0.15 and "overrun" not in u.flags:
+            u.flags.append(f"overrun: {dur - u.duration:.1f}s past the original line")
+        u.render = Render(path=str(fitted_path.relative_to(self.dir)), key=key,
+                          raw_duration=round(raw_dur, 3), duration=round(dur, 3),
+                          stretch=round(tempo, 3), engine=eng.name)
+
+    # ---- 6. mix --------------------------------------------------------------------------------
+
+    def _stage_mix(self) -> None:
+        script = self.script()
+        dialogue = media.load_audio(self.state["stems"]["dialogue"], channels=2)
+        background = media.load_audio(self.state["stems"]["background"], channels=2)
+        n = max(len(dialogue), len(background))
+        dialogue = _pad(dialogue, n)
+        background = _pad(background, n)
+        dub = np.zeros((n, 2), np.float32)
+        keep = np.ones(n, np.float32)       # 1 = keep original dialogue, 0 = replaced
+        ramp = int(0.03 * SR)
+        rendered = [u for u in script.speech() if u.translation and u.render]
+        for i, u in enumerate(rendered):
+            line = media.load_audio(self.dir / u.render.path, channels=1)[:, 0]
+            a = int(u.start * SR)
+            b = min(n, a + len(line))
+            if b <= a:
+                continue
+            orig = dialogue[a:min(n, int(u.end * SR))]
+            # Level: match the original line's speech level. Pan: keep its stereo position.
+            gain_db = dsp.active_rms_db(orig, SR) - dsp.active_rms_db(line, SR)
+            gain = 10 ** (np.clip(gain_db, -30, 30) / 20)
+            l_db, r_db = dsp.rms_db(orig[:, 0]), dsp.rms_db(orig[:, 1])
+            pan = np.clip((r_db - l_db) / 12, -1, 1)
+            lr = np.array([np.sqrt((1 - pan) / 2), np.sqrt((1 + pan) / 2)], np.float32) * \
+                np.sqrt(2)
+            seg = dsp.fade(line[: b - a] * gain, SR)
+            dub[a:b] += seg[:, None] * lr[None, :]
+            # Mute the original voice under the line (and under any spill past its end).
+            m0 = max(0, int((u.start - 0.05) * SR))
+            m1 = min(n, max(b, int(u.end * SR)) + int(0.08 * SR))
+            keep[m0:m1] = 0.0
+            if i % 50 == 0:
+                self.progress.emit("mix", 0.5 * i / max(1, len(rendered)), "placing lines")
+        keep = _smooth_mask(keep, ramp)
+        mix = background + dialogue * keep[:, None] + dub
+        out_dir = self.dir / "out"
+        tmp = media.save_audio(out_dir / "mix_raw.wav", mix)
+        media.save_audio(out_dir / "dub_dialogue.flac", dub)
+        media.save_audio(out_dir / "original_dialogue.flac", dialogue)
+        self.progress.emit("mix", 0.6, "setting loudness")
+        preset = LOUDNESS_PRESETS[self.options.loudness]
+        if preset is None:
+            ref = media.measure_loudness(self.dir / "audio" / "original.wav")
+            target_i, target_tp = ref["i"], -1.0
+        else:
+            target_i, target_tp = preset
+        final = out_dir / "dub_mix.wav"
+        media.normalize_loudness(tmp, final, target_i=target_i, target_tp=target_tp)
+        tmp.unlink(missing_ok=True)
+
+        # Translated subtitles (the dub script) as a by-product.
+        srt = out_dir / f"dub.{script.target_lang}.srt"
+        write_srt([Cue(u.start, max(u.end, u.start + (u.render.duration if u.render else 0)),
+                       u.translation) for u in script.speech() if u.translation], srt)
+
+        self.progress.emit("mix", 0.75, "writing the file")
+        lang = LANGUAGES[script.target_lang]
+        out = Path(self.options.output) if self.options.output else \
+            media.output_path_for(self.input, lang.code)
+        info = media.probe(self.input)
+        media.mux(video=self.input, dub_audio=final, out=out, info=info, lang_iso3=lang.iso3,
+                  lang_name=lang.native, srt=srt,
+                  keep_original_audio=self.options.keep_original_audio)
+        sidecar = out.with_suffix(".srt")
+        sidecar.write_bytes(srt.read_bytes())
+        self.state["output"] = str(out)
+        if self.options.write_benchmark_manifest:
+            self._write_bench_manifest(script)
+
+    def _write_bench_manifest(self, script: Script) -> None:
+        """A revoice-bench clip manifest (benchmark/README.md), so the dub can be scored with
+        `revoice-bench run <job>/bench/manifest.yaml`. JSON is valid YAML."""
+        bench = self.dir / "bench"
+        bench.mkdir(exist_ok=True)
+        rel = lambda p: os.path.relpath(p, bench)  # noqa: E731
+        manifest = {
+            "id": self.dir.name,
+            "source_lang": script.source_lang,
+            "target_lang": script.target_lang,
+            "video": rel(self.input),
+            "original_audio": rel(self.dir / "audio" / "original.wav"),
+            "original_dialogue": rel(self.dir / "out" / "original_dialogue.flac"),
+            "segments": [
+                {"id": u.id, "speaker": u.speaker, "start": u.start, "end": u.end,
+                 "source_text": u.text, "hint": u.hint, "target_text": u.translation}
+                for u in script.speech() if u.translation and u.render
+            ],
+            "dubs": [{
+                "name": "revoice-" + "-".join(f"{v}" for k, v in sorted(self.state["engines"]
+                                                                        .items())
+                                              if k in ("voice", "translator")),
+                "audio": rel(self.dir / "out" / "dub_mix.wav"),
+                "dialogue": rel(self.dir / "out" / "dub_dialogue.flac"),
+            }],
+        }
+        (bench / "manifest.yaml").write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
+
+
+# ---- helpers -----------------------------------------------------------------------------------
+
+
+def _safe(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", s)
+
+
+def _count_words(text: str) -> int:
+    return len(re.findall(r"\w+", text))
+
+
+def _pad(x: np.ndarray, n: int) -> np.ndarray:
+    if len(x) >= n:
+        return x[:n]
+    return np.concatenate([x, np.zeros((n - len(x), x.shape[1]), x.dtype)])
+
+
+def _smooth_mask(mask: np.ndarray, ramp: int) -> np.ndarray:
+    """Turn hard 0/1 edges into short linear ramps, so muting the original voice never clicks."""
+    if ramp <= 1:
+        return mask
+    kernel = np.ones(ramp, np.float32) / ramp
+    return np.clip(np.convolve(mask, kernel, mode="same"), 0, 1).astype(np.float32)
+
+
+def _lang_of_sub(p: Path) -> str | None:
+    for part in reversed(p.stem.split(".")):
+        try:
+            return resolve(part).code
+        except ValueError:
+            continue
+    return None
+
+
+def _pick_source_sub(subs: dict[str, Path], options: Options) -> Path | None:
+    others = [lang for lang in subs if lang != options.target_lang]
+    return subs[others[0]] if others else None
+
+
+def _split_by_speaker(segments: list[engines.Segment],
+                      turns: list[tuple[float, float, str]]) -> list[engines.Segment]:
+    """Give every segment a speaker from diarization turns; split segments whose words change
+    speaker part way (two people in one ASR segment)."""
+    if not turns:
+        return segments
+
+    def who(a: float, b: float) -> str | None:
+        best, best_ov = None, 0.0
+        for s, e, spk in turns:
+            ov = min(b, e) - max(a, s)
+            if ov > best_ov:
+                best, best_ov = spk, ov
+        if best is None:      # in a gap between turns: nearest turn
+            mid = (a + b) / 2
+            best = min(turns, key=lambda t: min(abs(t[0] - mid), abs(t[1] - mid)))[2]
+        return best
+
+    out: list[engines.Segment] = []
+    for seg in segments:
+        if seg.speaker:
+            out.append(seg)
+            continue
+        if not seg.words:
+            seg.speaker = who(seg.start, seg.end)
+            out.append(seg)
+            continue
+        cur: list[tuple[str, float, float]] = []
+        cur_spk = None
+        for w in seg.words:
+            spk = who(w[1], w[2])
+            if cur and spk != cur_spk:
+                out.append(engines.Segment(cur[0][1], cur[-1][2],
+                                           " ".join(x[0] for x in cur), cur, cur_spk))
+                cur = []
+            cur.append(w)
+            cur_spk = spk
+        if cur:
+            out.append(engines.Segment(cur[0][1], cur[-1][2], " ".join(x[0] for x in cur),
+                                       cur, cur_spk))
+    return out
+
+
+def dub(input_path: str | os.PathLike, target_lang: str = "nl", options: Options | None = None,
+        on_event: Listener | None = None, **overrides) -> Job:
+    """Create a dub job. `dub("Home Alone.mkv", "nl").run()` writes "Home Alone.nl.mkv".
+
+    Keyword overrides set Options fields, e.g. `dub(f, "nl", quality="premium")`.
+    """
+    opts = options or Options()
+    opts.target_lang = target_lang
+    for k, v in overrides.items():
+        if not hasattr(opts, k):
+            raise TypeError(f"unknown option {k!r}")
+        setattr(opts, k, v)
+    return Job(input_path, opts, [on_event] if on_event else None)
+
+
+__all__ = ["Job", "Result", "dub", "Event", "Options"]
