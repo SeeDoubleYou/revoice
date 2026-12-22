@@ -3,16 +3,41 @@
 Dub videos, from clips to full movies, into a new language with the original actors' cloned voices.
 
 ```bash
+revoice ui
+```
+
+opens the app in your browser: drop a film, pick a language, press one button. The same from the
+command line:
+
+```bash
 revoice "Home Alone (1990).mkv" --to nl
 ```
 
-writes `Home Alone (1990).nl.mkv` next to the original: the picture untouched, a Dutch dub as the
+Either one writes `Home Alone (1990).nl.mkv` next to the original: the picture untouched, a Dutch dub as the
 default audio track, the original audio kept as a second track, and the Dutch dub script as
-subtitles (also saved as `Home Alone (1990).nl.srt`). Songs stay in the original language.
+subtitles (also saved as `Home Alone (1990).nl.srt`). Songs stay in the original language. ReVoice
+never overwrites a file it did not write: if `Home Alone (1990).nl.srt` is already there, its own
+becomes `Home Alone (1990).2.nl.srt`.
 
-This is the first milestone: the core library and the command line. The browser app (`revoice ui`)
-and per-line review come next, on the same core. The quality benchmark lives in
-[`benchmark/`](benchmark/README.md).
+The quality benchmark lives in [`benchmark/`](benchmark/README.md).
+
+## The app
+
+`revoice ui` runs on Windows, macOS and Linux and opens in any current browser.
+
+- **Start**: drop or choose a file, pick the language, press Dub. Everything else is optional.
+- **Working**: six steps with the time left, and finished lines to listen to. Pause and continue at
+  any time; further films wait in line. You can close the page, but keep the terminal window open.
+- **Done**: play the film with the new or the original sound, with marks at lines worth a listen.
+  The file is already written.
+- **Review** (optional): change the words, voice or emotion of a line, re-record just that line, then
+  press Update file.
+- **Settings**: install the free voice engine and save service keys, instead of using the terminal.
+  Keys are stored in `~/.revoice/keys.json`; environment variables win over them.
+
+The app listens on this computer only, and only the browser it opened gets in. A dropped file is
+looked up in your usual folders (and copied into `~/.revoice/uploads` if it isn't there), because a
+web page can't see where a file lives. Dubs started on the command line show up in the app too.
 
 ## How it works
 
@@ -79,8 +104,9 @@ revoice FILE [FILE or FOLDER ...] [--to nl] [options]
   --engine STAGE=NAME   force an engine: separator, transcriber, diarizer, translator, voice
   --redo STEP           redo a step and everything after it
   --estimate            show the plan without dubbing
-  --json                progress as JSON lines (for scripts and the coming UI)
+  --json                progress as JSON lines (for scripts)
 
+revoice ui              the app; --port, --no-browser, --engine STAGE=NAME
 revoice doctor          what this computer can run
 revoice jobs            finished and paused jobs
 ```
@@ -101,7 +127,7 @@ print(result.output, result.flagged)
 script = job.script()          # every line, editable
 ```
 
-The browser app will call the same `dub()` and stream the same progress events.
+The app runs the same jobs in a worker process and shows the same progress events.
 
 ## Scoring a dub
 

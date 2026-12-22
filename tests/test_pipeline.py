@@ -305,3 +305,28 @@ def test_elevenlabs_voice_flow(clip, monkeypatch, tmp_path):
     assert ("POST", "https://api.elevenlabs.io/v1/voices/add") in calls
     assert sum(1 for m, u in calls if "/text-to-speech/v123" in u) == 2
     assert ("DELETE", "https://api.elevenlabs.io/v1/voices/v123") in calls
+
+
+def test_never_overwrites_files_it_did_not_write(clip):
+    """clip.en.srt is the person's subtitle (our hint) and clip.en.mp4 may be their own film."""
+    own_srt = clip.with_name("clip.en.srt").read_bytes()
+    clip.with_name("clip.en.mp4").write_bytes(b"mine")
+    job, res = _run(clip)
+    assert clip.with_name("clip.en.srt").read_bytes() == own_srt
+    assert clip.with_name("clip.en.mp4").read_bytes() == b"mine"
+    assert res.output == clip.with_name("clip.2.en.mp4")
+    # A second run replaces our own files instead of numbering on, and keeps using the real hint.
+    job.reset_from("prepare")
+    assert job.run().output == res.output
+    assert job.state["subtitles"]["en"] == str(clip.with_name("clip.en.srt"))
+
+
+def test_locked_lines_keep_the_reviewers_words(clip):
+    job, _ = _run(clip)
+    script = job.script()
+    u = script.utterances[0]
+    u.translation, u.candidates = " ".join(["word"] * 30), ["Short."]
+    script.save(job.script_path)
+    line, _ = job.rerender_line(u.id)
+    job.close_review()
+    assert line.translation == u.translation and any(f.startswith("rushed") for f in line.flags)

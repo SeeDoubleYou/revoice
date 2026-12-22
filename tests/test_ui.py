@@ -1,0 +1,214 @@
+"""The browser app's server, over real HTTP, with offline engines."""
+
+import http.client
+import json
+import threading
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import pytest
+
+from revoice import keys
+from revoice.media import probe
+from revoice.ui import files
+from revoice.ui.server import App, serve
+
+ENGINES = {"voice": "placeholder", "translator": "hints", "separator": "none",
+           "transcriber": "subtitles", "diarizer": "single"}
+
+
+class Client:
+    def __init__(self, server):
+        self.port = server.server_address[1]
+        self.token = server.RequestHandlerClass.app.token
+
+    def raw(self, method, path, body=None, headers=None, auth=True):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        h = {"Cookie": f"revoice_{self.port}={self.token}"} if auth else {}
+        if body is not None and not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+            h["Content-Type"] = "application/json"
+        c.request(method, path, body, {**h, **(headers or {})})
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r, data
+
+    def __call__(self, method, path, body=None, status=200):
+        r, data = self.raw(method, "/api/" + path, body)
+        assert r.status == status, data
+        return json.loads(data)
+
+    def wait(self, job, *statuses, timeout=60):
+        end = time.time() + timeout
+        while time.time() < end:
+            d = self("GET", f"jobs/{job}")
+            if d["status"] in statuses:
+                return d
+            assert d["status"] in ("queued", "running", "pausing"), d
+            time.sleep(0.1)
+        raise AssertionError(f"still {d['status']}")
+
+
+@pytest.fixture
+def client(tmp_path):
+    app = App("secret-token", dict(ENGINES))
+    server = serve(app, 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield Client(server)
+    app.jobs.close()
+    server.shutdown()
+    server.server_close()
+
+
+def _dub(client, clip, **kw):
+    return client("POST", "jobs", {"path": str(clip), "to": "en", **kw})["id"]
+
+
+def test_only_the_opened_browser_gets_in(client):
+    assert client.raw("GET", "/api/jobs", auth=False)[0].status == 403
+    assert client.raw("GET", "/", auth=False)[0].status == 403
+    assert client.raw("GET", "/?key=wrong", auth=False)[0].status == 403
+    r, _ = client.raw("GET", "/?key=secret-token", auth=False)
+    assert r.status == 303 and "HttpOnly; SameSite=Strict" in r.headers["Set-Cookie"]
+    # A site that points its own name at this computer, or posts from its own page.
+    assert client.raw("GET", "/api/jobs", headers={"Host": "evil.example"})[0].status == 403
+    r, _ = client.raw("POST", "/api/keys", {}, headers={"Origin": "http://evil.example"})
+    assert r.status == 403
+    assert client.raw("GET", "/static/..%2fserver.py")[0].status == 404
+
+
+def test_dub_review_and_update(client, clip):
+    subs = {p: p.read_bytes() for p in clip.parent.glob("*.srt")}
+    info = client("GET", f"probe?path={quote(str(clip))}&to=en")
+    assert info["language"] == "Dutch" and info["hints"]
+
+    job = _dub(client, clip)
+    d = client.wait(job, "done")
+    out = Path(d["output"])
+    assert out == clip.with_name("clip.en.mp4") and probe(out).of("audio")[0].language == "eng"
+    assert d["dubbed"] == 2 and d["seconds"] > 0 and not d["edited"]
+    # The person's own subtitles, one of them our translation hint, are untouched.
+    assert all(p.read_bytes() == data for p, data in subs.items())
+    assert not list(clip.parent.glob("*.part*"))
+
+    # Sound for a line, and film clips that support seeking.
+    for track in ("dub", "original"):
+        r, wav = client.raw("GET", f"/api/jobs/{job}/lines/1/{track}.wav")
+        assert r.status == 200 and wav[:4] == b"RIFF"
+        assert int.from_bytes(wav[4:8], "little") == len(wav) - 8
+    r, part = client.raw("GET", f"/api/jobs/{job}/clip/0/dub.mp4", headers={"Range": "bytes=0-99"})
+    assert r.status == 206 and len(part) == 100 and part[4:8] == b"ftyp"
+
+    # Change one line: only that take changes, and the file follows on Update.
+    before = {x["id"]: x for x in client("GET", f"jobs/{job}/lines")["lines"]}
+    client("POST", f"jobs/{job}/voices", {"id": "S1", "name": "Kevin"})
+    client("POST", f"jobs/{job}/lines/1/record",
+           {"text": "Everybody left", "speaker": "S1", "emotion": "calmer"})
+    after = client("GET", f"jobs/{job}/lines")
+    lines = {x["id"]: x for x in after["lines"]}
+    assert lines["1"]["translation"] == "Everybody left" and lines["1"]["edited"]
+    assert lines["1"]["take"] != before["1"]["take"] and lines["2"]["take"] == before["2"]["take"]
+    assert after["speakers"]["S1"] == "Kevin" and after["edited"]
+    # The same words again give a new take.
+    client("POST", f"jobs/{job}/lines/1/record",
+           {"text": "Everybody left", "speaker": "S1", "emotion": "calmer"})
+    again = {x["id"]: x for x in client("GET", f"jobs/{job}/lines")["lines"]}
+    assert again["1"]["take"] != lines["1"]["take"]
+
+    client("POST", f"jobs/{job}/update", {})
+    d = client.wait(job, "done")
+    assert d["output"] == str(out) and not d["edited"]
+    assert "Everybody left" in (out.parent / "clip.2.en.srt").read_text(encoding="utf-8")
+
+    # Starting the same file again asks first.
+    e = client("POST", "jobs", {"path": str(clip), "to": "en"}, status=409)
+    assert e["id"] == job and e["status"] == "done"
+    client("DELETE", f"jobs/{job}")
+    assert client("GET", "jobs")["jobs"] == [] and out.exists()
+
+
+def test_recording_failure_leaves_the_line_as_it_was(client, clip, monkeypatch):
+    job = _dub(client, clip)
+    client.wait(job, "done")
+    before = client("GET", f"jobs/{job}/lines")
+    monkeypatch.setattr("revoice.ui.jobs.Worker.log_tail", lambda self: "")
+    from revoice.ui import jobs as jobs_mod
+    real = jobs_mod.Worker
+
+    class Broken(real):
+        def send(self, msg):
+            super().send({**msg, "id": "999"} if msg.get("cmd") == "render" else msg)
+
+    monkeypatch.setattr(jobs_mod, "Worker", Broken)
+    e = client("POST", f"jobs/{job}/lines/1/record",
+               {"text": "New words", "speaker": "S1", "emotion": "original"}, status=500)
+    assert "failed" in e["error"]
+    assert client("GET", f"jobs/{job}/lines") == before
+
+
+def test_pause_continue_and_queue(client, tmp_path):
+    from conftest import make_clip
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    first = _dub(client, make_clip(tmp_path / "a"))
+    second = _dub(client, make_clip(tmp_path / "b"))
+    assert client("GET", f"jobs/{second}")["status"] == "queued"
+    client("POST", f"jobs/{first}/pause", {})
+    assert client.wait(first, "paused")["output"] is None
+    client.wait(second, "done")             # the next in line takes over
+    client("POST", f"jobs/{first}/resume", {})
+    assert client.wait(first, "done")["dubbed"] == 2
+
+
+def test_cancel_throws_the_work_away(client, clip):
+    job = _dub(client, clip)
+    client("DELETE", f"jobs/{job}")
+    end = time.time() + 30
+    while client("GET", "jobs")["jobs"] and time.time() < end:
+        time.sleep(0.1)
+    assert client("GET", "jobs")["jobs"] == [] and clip.exists()
+    assert not clip.with_name("clip.en.mp4").exists()
+
+
+def test_problems_are_reported(client, clip):
+    assert "not found" in client("POST", "jobs", {"path": "/nope.mkv"}, status=400)["error"]
+    e = client("POST", "jobs", {"path": str(clip), "to": "en",
+                                "options": {"output": str(clip)}}, status=400)
+    assert "already exists" in e["error"]
+    job = _dub(client, clip, to="nl")       # the film is already in Dutch
+    d = client.wait(job, "failed")
+    assert "already in Dutch" in d["error"]
+
+
+def test_upload_and_download(client, clip):
+    r, data = client.raw("POST", "/api/upload?name=" + quote("../My clip.mp4"), clip.read_bytes())
+    path = Path(json.loads(data)["path"])
+    assert path.name == "My clip.mp4" and path.read_bytes() == clip.read_bytes()
+    assert (keys.home() / "uploads").resolve() in path.resolve().parents
+    assert client.raw("POST", "/api/upload?name=x.exe", b"MZ")[0].status == 400
+
+
+def test_keys_are_kept_private(client, monkeypatch):
+    monkeypatch.setenv("HF_TOKEN", "from-env")
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    r, data = client.raw("POST", "/api/keys", {"name": "ELEVENLABS_API_KEY", "value": " k-123 "})
+    assert r.status == 200 and b"k-123" not in data
+    s = {k["name"]: k for k in client("GET", "system?to=nl")["keys"]}
+    assert s["ELEVENLABS_API_KEY"]["source"] == "app"
+    assert s["HF_TOKEN"]["source"] == "environment"
+    path = keys.home() / "keys.json"
+    if __import__("os").name != "nt":
+        assert path.stat().st_mode & 0o077 == 0
+    client("POST", "keys", {"name": "ELEVENLABS_API_KEY", "value": ""})
+    assert "k-123" not in path.read_text()
+    assert client("POST", "keys", {"name": "PATH", "value": "x"}, status=400)
+
+
+def test_dropped_file_is_found_where_it_lives(tmp_path):
+    deep = tmp_path / "films" / "2019"
+    deep.mkdir(parents=True)
+    (deep / "Film.mkv").write_bytes(b"12345")
+    assert files.locate("Film.mkv", 5, [tmp_path]) == deep / "Film.mkv"
+    assert files.locate("Film.mkv", 6, [tmp_path]) is None

@@ -31,6 +31,14 @@ def default_jobs_root() -> Path:
     return Path(os.environ.get("REVOICE_HOME", Path.home() / ".revoice")) / "jobs"
 
 
+def job_id(input_path: Path, target_lang: str) -> str:
+    """Folder name of a job: the same file and language always map to the same job."""
+    st = input_path.stat()
+    key = f"{input_path}|{st.st_size}|{int(st.st_mtime)}|{target_lang}"
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", input_path.stem).strip("-")[:40] or "job"
+    return f"{slug}-{target_lang}-{hashlib.sha1(key.encode()).hexdigest()[:8]}"
+
+
 def detect_device(requested: str = "auto") -> str:
     if requested != "auto":
         return requested
@@ -72,7 +80,8 @@ class Job:
         options.validate()
         self.options = options
         self.progress = Progress(listeners)
-        self.dir = Path(options.work_dir) if options.work_dir else default_jobs_root() / self._id()
+        self.dir = Path(options.work_dir) if options.work_dir else \
+            default_jobs_root() / job_id(self.input, options.target_lang)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.state_path = self.dir / "job.json"
         self.state = self._load_state()
@@ -82,14 +91,9 @@ class Job:
                                    device=self.device)
         # Test hook and power-user hook: pass engine instances to skip automatic choice.
         self.engine_overrides: dict[str, engines.Engine] = {}
+        self._review_voice: engines.VoiceEngine | None = None
 
     # ---- job bookkeeping -----------------------------------------------------------------------
-
-    def _id(self) -> str:
-        st = self.input.stat()
-        key = f"{self.input}|{st.st_size}|{int(st.st_mtime)}|{self.options.target_lang}"
-        slug = re.sub(r"[^A-Za-z0-9]+", "-", self.input.stem).strip("-")[:40] or "job"
-        return f"{slug}-{self.options.target_lang}-{hashlib.sha1(key.encode()).hexdigest()[:8]}"
 
     def _load_state(self) -> dict:
         if self.state_path.exists():
@@ -147,10 +151,16 @@ class Job:
         media.require_ffmpeg()
         for stage in STAGES:
             if self._done(stage):
-                self.progress.emit(stage, 1.0, "already done (resumed)")
+                self.progress.skip(stage, "already done (resumed)")
                 continue
             self.progress.emit(stage, 0.0)
-            getattr(self, f"_stage_{stage}")()
+            stage_started = time.monotonic()
+            try:
+                getattr(self, f"_stage_{stage}")()
+            finally:        # working time over all runs of this job, pauses excluded
+                self.state["seconds"] = round(self.state.get("seconds", 0.0)
+                                              + time.monotonic() - stage_started, 1)
+                self._save_state()
             self._mark(stage)
             self.progress.emit(stage, 1.0)
         s = self.script()
@@ -176,7 +186,9 @@ class Job:
         self.progress.emit("prepare", 0.2, f"decoding audio track {stream.index}")
         audio = media.load_audio(self.input, stream=stream.index, channels=2)
         media.save_audio(self.dir / "audio" / "original.wav", audio)
-        subs = find_subtitles(self.input, info, self.dir / "subs")
+        # Never take our own earlier dub script as a hint.
+        subs = find_subtitles(self.input, info, self.dir / "subs",
+                              ignore=self.state.get("sidecar"))
         for extra in self.options.subs:
             p = Path(extra)
             lang = _lang_of_sub(p) or self.options.target_lang
@@ -251,7 +263,9 @@ class Job:
         self._build_voice_refs(script, dialogue)
         script.save(self.script_path)
         n_speech = len(script.speech())
-        self.progress.info("transcribe", f"{n_speech} lines, {len(script.speakers)} voices, "
+        n_voices = len(script.speakers)
+        self.progress.info("transcribe", f"{n_speech} lines, {n_voices} "
+                                         f"voice{'' if n_voices == 1 else 's'}, "
                                          f"source {LANGUAGES[source].name}")
 
     def _classify_lines(self, script: Script, dialogue: Path) -> None:
@@ -369,17 +383,44 @@ class Job:
             if spk.voice_ref:
                 eng.prepare_speaker(spk, self.dir / spk.voice_ref)
         lines = [u for u in script.speech() if u.translation]
+        names = {k: s.name for k, s in script.speakers.items()}
         try:
             for i, u in enumerate(lines):
                 self._render_line(script, u, eng, translator)
                 if i % 10 == 9:
                     script.save(self.script_path)   # resume point
                 self.progress.emit("voice", (i + 1) / max(1, len(lines)),
-                                   f"line {i + 1} of {len(lines)}")
+                                   f"line {i + 1} of {len(lines)}",
+                                   line={"id": u.id, "start": u.start, "text": u.translation,
+                                         "speaker": names.get(u.speaker, u.speaker),
+                                         "path": u.render.path if u.render else None})
         finally:
             script.save(self.script_path)
             if hasattr(eng, "cleanup"):
                 eng.cleanup()
+
+    def rerender_line(self, line_id: str) -> tuple[Utterance, float | None]:
+        """Record one line again after a review edit. Returns the line with its new take and the
+        speaker's measured speech rate; the caller stores them in the script (the review app is the
+        only writer of script.json while someone is editing). Call `close_review()` when done."""
+        script = self.script()
+        u = next((x for x in script.utterances if x.id == line_id), None)
+        if u is None or not u.translation:
+            raise ValueError(f"line {line_id} has no translation to record")
+        if self._review_voice is None:
+            self._review_voice = self._engine("voice", "voice", script.target_lang)
+        spk = script.speaker(u.speaker)
+        if spk.voice_ref:
+            self._review_voice.prepare_speaker(spk, self.dir / spk.voice_ref)
+        u.locked = True             # the person chose these words: never replace them
+        u.flags = []
+        self._render_line(script, u, self._review_voice, None)
+        return u, spk.words_per_second
+
+    def close_review(self) -> None:
+        if self._review_voice is not None and hasattr(self._review_voice, "cleanup"):
+            self._review_voice.cleanup()
+        self._review_voice = None
 
     def _orig_slice(self, u: Utterance) -> Path:
         p = self.dir / "lines" / "orig" / f"{_safe(u.id)}.wav"
@@ -395,6 +436,8 @@ class Job:
         for part in (text, u.speaker, spk.voice_ref if spk else "", eng.cache_tag(),
                      f"{u.start:.3f}-{u.end:.3f}", self.options.target_lang):
             h.update(str(part).encode() + b"\0")
+        if u.emotion != "original" or u.take:       # only set in review; keeps older keys valid
+            h.update(f"{u.emotion}|{u.take}".encode())
         return h.hexdigest()[:16]
 
     def _render_line(self, script: Script, u: Utterance, eng, translator) -> None:
@@ -408,7 +451,10 @@ class Job:
             raw_path = self.dir / "lines" / "raw" / f"{_safe(u.id)}-{key}.wav"
             if not raw_path.exists():
                 raw_path.parent.mkdir(parents=True, exist_ok=True)
-                eng.synthesize(text, spk, u, self._orig_slice(u), raw_path)
+                # Write aside, then rename: a paused run must not leave half a take behind.
+                part = raw_path.with_name(raw_path.stem + ".part.wav")
+                eng.synthesize(text, spk, u, self._orig_slice(u), part)
+                os.replace(part, raw_path)
             raw = dsp.trim_silence(media.load_audio(raw_path, channels=1), SR)
             raw_dur = len(raw) / SR
             # Learn this voice's real speaking rate, to predict lengths better for later lines.
@@ -435,9 +481,10 @@ class Job:
                                                  tempo)
                 except Exception as e:
                     self._warn("voice", f"line {u.id}: could not shorten ({e})")
-            options = [c for c in shorter + u.candidates
-                       if self.predict_seconds(script, u, c) <
-                       self.predict_seconds(script, u, text) * 0.97]
+            now = self.predict_seconds(script, u, text)
+            options = [] if u.locked else [
+                c for c in shorter + u.candidates
+                if self.predict_seconds(script, u, c) < now * 0.97]
             if attempts < self.options.max_retranslate and options:
                 attempts += 1
                 text = min(options, key=lambda c: abs(self.predict_seconds(script, u, c) - slot))
@@ -455,7 +502,8 @@ class Job:
         media.time_stretch(trimmed, fitted_path, tempo)
         trimmed.unlink(missing_ok=True)
         dur = media.duration_of(fitted_path)
-        if dur > u.duration + spill + 0.15 and "overrun" not in u.flags:
+        u.flags = [f for f in u.flags if not f.startswith("overrun")]
+        if dur > u.duration + spill + 0.15:
             u.flags.append(f"overrun: {dur - u.duration:.1f}s past the original line")
         u.render = Render(path=str(fitted_path.relative_to(self.dir)), key=key,
                           raw_duration=round(raw_dur, 3), duration=round(dur, 3),
@@ -521,16 +569,34 @@ class Job:
         self.progress.emit("mix", 0.75, "writing the file")
         lang = LANGUAGES[script.target_lang]
         out = Path(self.options.output) if self.options.output else \
-            media.output_path_for(self.input, lang.code)
+            self._free_path(media.output_path_for(self.input, lang.code), "output")
         info = media.probe(self.input)
-        media.mux(video=self.input, dub_audio=final, out=out, info=info, lang_iso3=lang.iso3,
-                  lang_name=lang.native, srt=srt,
-                  keep_original_audio=self.options.keep_original_audio)
-        sidecar = out.with_suffix(".srt")
-        sidecar.write_bytes(srt.read_bytes())
+        # Write aside, then rename: a pause or a full disk never leaves a broken film behind.
+        part = out.with_name(f"{out.stem}.part{out.suffix}")
+        try:
+            media.mux(video=self.input, dub_audio=final, out=part, info=info, lang_iso3=lang.iso3,
+                      lang_name=lang.native, srt=srt,
+                      keep_original_audio=self.options.keep_original_audio)
+            os.replace(part, out)
+        finally:
+            part.unlink(missing_ok=True)
         self.state["output"] = str(out)
+        sidecar = self._free_path(out.with_suffix(".srt"), "sidecar")
+        sidecar.write_bytes(srt.read_bytes())
+        self.state["sidecar"] = str(sidecar)
         if self.options.write_benchmark_manifest:
             self._write_bench_manifest(script)
+
+    def _free_path(self, path: Path, key: str) -> Path:
+        """`path`, or a numbered variant when a file we did not write is already there. "Movie.nl.srt"
+        is often the person's own subtitle (and our translation hint), so it must survive."""
+        lang = path.suffixes[-2] if len(path.suffixes) > 1 else ""
+        base = path.name[: -len(lang + path.suffix)]
+        n, cand = 1, path
+        while cand.exists() and str(cand) != self.state.get(key):
+            n += 1
+            cand = path.with_name(f"{base}.{n}{lang}{path.suffix}")
+        return cand
 
     def _write_bench_manifest(self, script: Script) -> None:
         """A revoice-bench clip manifest (benchmark/README.md), so the dub can be scored with

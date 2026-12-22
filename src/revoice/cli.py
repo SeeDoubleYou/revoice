@@ -2,6 +2,7 @@
 
     revoice "Home Alone.mkv" --to nl          dub one file (Dutch is the default)
     revoice ~/Movies/Kids --to nl             dub every video in a folder
+    revoice ui                                open the app in your browser
     revoice doctor [--to nl]                  which engines can run on this computer
     revoice jobs                              list jobs, finished and paused
     revoice setup chatterbox                  install the local Dutch voice engine
@@ -17,7 +18,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import __version__, engines
+from . import __version__, engines, keys
 from .events import STEPS, Event
 from .languages import LANGUAGES, resolve
 from .options import LOUDNESS_PRESETS, Options
@@ -30,7 +31,7 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="revoice",
         description="Dub a video into another language with the original voices.",
-        epilog="Other commands: `revoice doctor`, `revoice jobs`, `revoice setup chatterbox`. "
+        epilog="Other commands: `revoice ui`, `revoice doctor`, `revoice jobs`, `revoice setup chatterbox`. "
                "Ctrl+C pauses; the same command resumes.")
     p.add_argument("inputs", nargs="+", metavar="FILE", help="video file(s) or folder(s)")
     p.add_argument("--to", dest="to", default="nl", help="language to dub into (default: nl)")
@@ -63,6 +64,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    keys.load_into_env()        # service keys saved in the app's Settings
     if argv and argv[0] == "doctor":
         return cmd_doctor(argv[1:])
     if argv and argv[0] == "jobs":
@@ -70,10 +72,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv and argv[0] == "setup":
         from .setup import main as setup_main
         return setup_main(argv[1:])
-    if argv and argv[0] in ("ui", "review"):
-        print(f"`revoice {argv[0]}` (the browser app) arrives in the next milestone. "
-              "For now: revoice FILE --to nl")
-        return 2
+    if argv and argv[0] == "ui":
+        from .ui import main as ui_main
+        return ui_main(argv[1:])
     args = _parser().parse_args(argv)
     try:
         target = resolve(args.to)

@@ -1,4 +1,4 @@
-"""Progress events. The CLI prints them; the browser UI will stream them over a websocket.
+"""Progress events. The CLI prints them; the browser app shows them on its Working screen.
 
 The six user-facing steps match the app design: people see "Translating", not "stage 7 of 11".
 """
@@ -44,6 +44,13 @@ class Progress:
         self.listeners = list(listeners or [])
         self.started = time.monotonic()
         self._last: dict[str, float] = {}
+        self._skipped = 0.0     # share of the job an earlier run already did
+
+    def skip(self, step: str, message: str) -> None:
+        """Report a step an earlier run finished, and keep it out of the time estimate."""
+        self.emit(step, 1.0, message)
+        self._skipped += _WEIGHTS[step]
+        self.started = time.monotonic()
 
     def emit(self, step: str, fraction: float, message: str = "", kind: str = "progress",
              **data) -> Event:
@@ -52,7 +59,8 @@ class Progress:
         done = sum(_WEIGHTS[k] for k, _ in STEPS[: STEP_INDEX[step]])
         overall = done + _WEIGHTS[step] * fraction
         elapsed = time.monotonic() - self.started
-        eta = elapsed * (1 - overall) / overall if overall > 0.05 else None
+        here = overall - self._skipped      # what this run did itself
+        eta = elapsed * (1 - overall) / here if here > 0.05 else None
         ev = Event(step=step, label=STEPS[STEP_INDEX[step]][1], fraction=fraction,
                    overall=overall, message=message, kind=kind, eta_seconds=eta, data=data)
         for fn in self.listeners:

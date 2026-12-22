@@ -30,6 +30,12 @@ def arousal(line: Path | None, reference: Path | None) -> float:
     return float(np.clip(0.5 + diff / 12.0, 0.0, 1.0))
 
 
+def expressiveness(utterance, line: Path | None, reference: Path | None) -> float:
+    """`arousal`, nudged when a reviewer asked for a calmer or stronger read."""
+    shift = {"calmer": -0.35, "stronger": 0.35}.get(utterance.emotion, 0.0)
+    return float(np.clip(arousal(line, reference) + shift, 0.0, 1.0))
+
+
 def chatterbox_python() -> str | None:
     """Python that can run Chatterbox: REVOICE_CHATTERBOX_PYTHON, the venv `revoice setup
     chatterbox` makes, or this Python if chatterbox is installed here."""
@@ -93,7 +99,7 @@ class ChatterboxVoice(VoiceEngine):
         import json
         ref = self.ctx.job_dir / speaker.voice_ref if speaker.voice_ref else None
         prompt = emotion_ref if (emotion_ref and utterance.duration >= 3.0) else ref
-        exaggeration = 0.3 + 0.5 * arousal(emotion_ref, ref)
+        exaggeration = 0.3 + 0.5 * expressiveness(utterance, emotion_ref, ref)
         Path(out).parent.mkdir(parents=True, exist_ok=True)
         tmp = Path(out).with_suffix(".cb.wav")
         proc = self._worker()
@@ -141,14 +147,17 @@ class ElevenLabsVoice(VoiceEngine):
 
     def __init__(self, ctx):
         super().__init__(ctx)
-        self._created: list[str] = []
+        self._created: dict[str, str] = {}      # speaker id -> voice id, this run only
 
     @property
     def headers(self):
         return {"xi-api-key": env("ELEVENLABS_API_KEY") or ""}
 
     def prepare_speaker(self, speaker, reference):
-        if speaker.engine_voice_ids.get(self.name):
+        # Voices are deleted after every run, so an id saved in the script by an earlier (paused) run
+        # no longer exists: only trust the ones made here.
+        if speaker.id in self._created:
+            speaker.engine_voice_ids[self.name] = self._created[speaker.id]
             return
         data = request_json("POST", f"{self.base}/voices/add", headers=self.headers, fields={
             "name": f"revoice {self.ctx.job_dir.name[:24]} {speaker.id}"[:60],
@@ -156,12 +165,12 @@ class ElevenLabsVoice(VoiceEngine):
             "remove_background_noise": False,
         }, files={"files": [reference]})
         speaker.engine_voice_ids[self.name] = data["voice_id"]
-        self._created.append(data["voice_id"])
+        self._created[speaker.id] = data["voice_id"]
 
     def synthesize(self, text, speaker, utterance, emotion_ref, out):
         voice_id = speaker.engine_voice_ids[self.name]
         ref = self.ctx.job_dir / speaker.voice_ref if speaker.voice_ref else None
-        a = arousal(emotion_ref, ref)
+        a = expressiveness(utterance, emotion_ref, ref)
         body = {
             "text": text, "model_id": self.model_id,
             "voice_settings": {"stability": round(0.55 - 0.3 * a, 2), "similarity_boost": 0.8,
@@ -180,7 +189,7 @@ class ElevenLabsVoice(VoiceEngine):
         return Path(out)
 
     def cleanup(self):
-        for vid in self._created:
+        for vid in self._created.values():
             try:
                 request("DELETE", f"{self.base}/voices/{vid}", headers=self.headers, retries=0)
             except Exception:

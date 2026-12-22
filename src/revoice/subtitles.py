@@ -95,11 +95,14 @@ def _lang_from_filename(path: Path, video: Path) -> str | None:
     return None
 
 
-def find_subtitles(video: Path, info: MediaInfo, workdir: Path) -> dict[str, Path]:
+def find_subtitles(video: Path, info: MediaInfo, workdir: Path,
+                   ignore: str | None = None) -> dict[str, Path]:
     """All text subtitles we can use, keyed by language code. Sidecar files win over embedded
     tracks; full subtitles win over forced-only tracks."""
     found: dict[str, Path] = {}
     for sidecar in sorted(video.parent.glob(f"{glob_escape(video.stem)}*.srt")):
+        if str(sidecar) == ignore:
+            continue
         lang = _lang_from_filename(sidecar, video)
         if lang and lang not in found:
             found[lang] = sidecar
