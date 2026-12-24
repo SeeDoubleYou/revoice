@@ -6,10 +6,12 @@ where it left off, and a single changed line re-renders alone (renders are keyed
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +40,16 @@ def job_id(input_path: Path, target_lang: str) -> str:
     key = f"{input_path}|{st.st_size}|{int(st.st_mtime)}|{target_lang}"
     slug = re.sub(r"[^A-Za-z0-9]+", "-", input_path.stem).strip("-")[:40] or "job"
     return f"{slug}-{target_lang}-{hashlib.sha1(key.encode()).hexdigest()[:8]}"
+
+
+def free_gpu_memory() -> None:
+    """Hand graphics memory PyTorch keeps for itself back to the other models. The voice engine is
+    another process, so on a small card it would otherwise run out."""
+    torch = sys.modules.get("torch")
+    if torch is None or not torch.cuda.is_available():
+        return
+    gc.collect()
+    torch.cuda.empty_cache()
 
 
 def detect_device(requested: str = "auto") -> str:
@@ -158,7 +170,9 @@ class Job:
             stage_started = time.monotonic()
             try:
                 getattr(self, f"_stage_{stage}")()
-            finally:        # working time over all runs of this job, pauses excluded
+            finally:
+                free_gpu_memory()
+                # working time over all runs of this job, pauses excluded
                 self.state["seconds"] = round(self.state.get("seconds", 0.0)
                                               + time.monotonic() - stage_started, 1)
                 self._save_state()

@@ -27,11 +27,15 @@ class FasterWhisper(Transcriber):
         from faster_whisper import WhisperModel
 
         device = "cuda" if self.ctx.device == "cuda" else "cpu"
+        if device == "cuda":
+            import torch  # noqa: F401  (on Windows this loads the CUDA libraries Whisper needs)
         model = WhisperModel(self.model_size, device=device,
                              compute_type="float16" if device == "cuda" else "int8")
-        total = media.duration_of(dialogue) or 1.0
+        # Decode here: faster-whisper's own reader breaks on newer PyAV versions.
+        audio = media.load_audio(dialogue, channels=1, sr=16_000)[:, 0]
+        total = len(audio) / 16_000 or 1.0
         segs, info = model.transcribe(
-            str(dialogue), language=language, word_timestamps=True, vad_filter=True,
+            audio, language=language, word_timestamps=True, vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 300}, condition_on_previous_text=False,
             beam_size=5)
         out = []
