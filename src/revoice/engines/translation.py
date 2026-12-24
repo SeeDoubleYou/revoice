@@ -32,6 +32,10 @@ them word for word.
 spoken in time, so prefer a shorter phrasing over a literal one when they mean the same.
 - The existing {target} subtitle, when given, is a hint: use its word choices and names where they \
 fit, but subtitles are condensed for reading, so add back nuance when there is time.
+- The original comes from speech recognition and can be misheard. Where a line makes no sense, work \
+out from the scene and the subtitle what was really said, and translate that.
+- Someone who only hears the dub must understand every line. Never cut a line down to a fragment \
+that only makes sense beside the original.
 - Output only the spoken words: no stage directions, speaker names, quotes or notes."""
 
 GLOSSARY_TASK = """Read the whole script above. Return:

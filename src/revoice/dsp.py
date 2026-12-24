@@ -45,6 +45,31 @@ def trim_silence(x: np.ndarray, sr: int, threshold_db: float = -45.0,
     return x[a:b]
 
 
+def cut_after_words(x: np.ndarray, sr: int, text_end: float, text: str,
+                    pause: float = 0.15) -> np.ndarray:
+    """Cut a take at the first pause after its words. `text_end` is about when the voice engine got
+    to the last letters; whatever follows the pause is noise or the line said again."""
+    mono = x.mean(axis=1) if x.ndim == 2 else x
+    n = max(1, int(sr * 0.01))
+    k = len(mono) // n
+    if k == 0:
+        return x
+    db = 20 * np.log10(np.sqrt(np.mean(mono[: k * n].reshape(k, n).astype(np.float64) ** 2, axis=1))
+                       + 1e-9)
+    # Nobody says more than 25 letters a second: an earlier end is a mistake of the engine.
+    end = int(100 * max(text_end, sum(c.isalnum() for c in text) / 25))
+    quiet = db < np.percentile(db[: max(end, 0) + 30], 90) - 22
+    sound = np.flatnonzero(~quiet)
+    if not sound.size:
+        return x
+    run = 0
+    for i in range(max(end, sound[0] + 5), k):
+        run = run + 1 if quiet[i] else 0
+        if run >= pause * 100:
+            return fade(x[: (i - run + 4) * n].copy(), sr)
+    return x
+
+
 def fade(x: np.ndarray, sr: int, ms: float = 10.0) -> np.ndarray:
     n = min(len(x) // 2, int(sr * ms / 1000))
     if n <= 1:
@@ -119,4 +144,5 @@ def looks_sung(voice: np.ndarray, background: np.ndarray, sr: int, text: str = "
     f0 = pitch_track(voice, sr)
     held = sustained_fraction(f0)
     music = rms_db(background) > -40 and rms_db(background) > rms_db(voice) - 18
-    return held > 0.6 or (held > 0.4 and music)
+    # A drawn-out word in a short line holds its pitch too: without music that is speech.
+    return (held > 0.6 and (music or len(voice) >= sr * 2.0)) or (held > 0.4 and music)

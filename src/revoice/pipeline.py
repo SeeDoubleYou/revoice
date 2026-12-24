@@ -442,7 +442,11 @@ class Job:
     def _line_request(self, script: Script, u: Utterance) -> engines.LineRequest:
         name = script.speakers[u.speaker].name if u.speaker in script.speakers else u.speaker
         return engines.LineRequest(id=u.id, speaker=name, source=u.text,
-                                   seconds=round(u.duration, 2), hint=u.hint)
+                                   seconds=round(self._room(script, u), 2), hint=u.hint)
+
+    def _room(self, script: Script, u: Utterance) -> float:
+        """Seconds a line may take: the original's, and a little of the silence after it."""
+        return u.duration + min(script.gap_after(u) * 0.8, 0.5)
 
     def _wps(self, script: Script, u: Utterance) -> float:
         spk = script.speakers.get(u.speaker)
@@ -452,15 +456,15 @@ class Job:
         return LANGUAGES[lang].words_per_second if lang in LANGUAGES else 2.8
 
     def predict_seconds(self, script: Script, u: Utterance, text: str) -> float:
-        return _count_words(text) / self._wps(script, u)
+        return LEAD + _count_words(text) / self._wps(script, u)
 
     def _pick_candidate(self, script: Script, u: Utterance, cands: list[str]) -> str | None:
         """The first (most natural) candidate predicted to fit, else the shortest."""
         if not cands:
             return None
-        budget = u.duration + min(script.gap_after(u), 0.4)
+        budget = self._room(script, u) * self.options.max_speedup
         for c in cands:
-            if self.predict_seconds(script, u, c) <= budget * 1.05:
+            if self.predict_seconds(script, u, c) <= budget:
                 return c
         return min(cands, key=lambda c: self.predict_seconds(script, u, c))
 
@@ -558,15 +562,15 @@ class Job:
             # Learn this voice's real speaking rate, to predict lengths better for later lines.
             words = _count_words(text)
             if raw_dur > 0.5 and words:
-                rate = words / raw_dur
+                rate = words / (raw_dur - LEAD)
                 spk.words_per_second = (rate if spk.words_per_second is None
                                         else 0.8 * spk.words_per_second + 0.2 * rate)
             slot = u.duration
-            spill = min(script.gap_after(u) * 0.8, 0.5)
-            tempo = raw_dur / slot if slot > 0 else 1.0
-            fits_with_spill = raw_dur <= slot + spill
-            if tempo <= 1.0 or fits_with_spill:
-                tempo = max(tempo, self.options.max_slowdown) if tempo < 0.75 else 1.0
+            room = self._room(script, u)
+            spill = room - slot
+            tempo = raw_dur / room if room > 0 else 1.0
+            if tempo <= 1.0:
+                tempo = self.options.max_slowdown if raw_dur < slot * 0.75 else 1.0
                 break
             if tempo <= self.options.max_speedup:
                 break
@@ -585,13 +589,20 @@ class Job:
                 if self.predict_seconds(script, u, c) < now * 0.97]
             if attempts < self.options.max_retranslate and options:
                 attempts += 1
-                text = min(options, key=lambda c: abs(self.predict_seconds(script, u, c) - slot))
+                # The fullest version that fits, going by how long this voice took just now.
+                fits = room * self.options.max_speedup * now / raw_dur
+                text = max((c for c in options if self.predict_seconds(script, u, c) <= fits),
+                           key=lambda c: self.predict_seconds(script, u, c),
+                           default=min(options, key=lambda c: self.predict_seconds(script, u, c)))
                 u.translation = text
                 if text not in u.candidates:
                     u.candidates.append(text)
                 continue
+            if raw_dur - room < 0.35:       # a word that runs on a little beats a garbled one
+                tempo = min(tempo, self.options.max_speedup)
+                break
             tempo = min(tempo, 1.3)
-            if "rushed" not in u.flags:
+            if not any(f.startswith("rushed") for f in u.flags):
                 u.flags.append("rushed: spoken faster than natural to fit")
             break
         fitted_path = self.dir / "lines" / f"{_safe(u.id)}-{key}.wav"
@@ -735,8 +746,13 @@ def _safe(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", s)
 
 
-def _count_words(text: str) -> int:
-    return len(re.findall(r"\w+", text))
+LEAD = 0.2      # seconds a take needs on top of its words
+
+
+def _count_words(text: str) -> float:
+    """Words, with a long word counting for more than a short one."""
+    words = re.findall(r"\w+", text)
+    return (len(words) + sum(map(len, words)) / 4.4) / 2
 
 
 def _pad(x: np.ndarray, n: int) -> np.ndarray:

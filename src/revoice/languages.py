@@ -25,7 +25,7 @@ class Language:
 LANGUAGES: dict[str, Language] = {
     lang.code: lang
     for lang in [
-        Language("nl", "dut", "Dutch", "Nederlands", True, 2.9),
+        Language("nl", "dut", "Dutch", "Nederlands", True, 3.8),
         Language("en", "eng", "English", "English", True, 2.7),
         Language("de", "ger", "German", "Deutsch", False, 2.6),
         Language("fr", "fre", "French", "Français", False, 3.0),

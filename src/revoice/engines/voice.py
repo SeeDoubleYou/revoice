@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import media
+from .. import dsp, media
 from ..languages import LANGUAGES
 from .base import VoiceEngine, env
 from .rest import request, request_json
@@ -114,7 +114,10 @@ class ChatterboxVoice(VoiceEngine):
         data = json.loads(reply)
         if not data.get("ok"):
             raise RuntimeError(f"Chatterbox: {data.get('error')}")
-        media.save_audio(out, media.load_audio(tmp, channels=1))
+        take = media.load_audio(tmp, channels=1)
+        if data.get("text_end") is not None:
+            take = dsp.cut_after_words(take, media.SR, data["text_end"], text)
+        media.save_audio(out, take)
         tmp.unlink(missing_ok=True)
         return Path(out)
 

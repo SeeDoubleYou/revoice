@@ -62,7 +62,7 @@ class Options:
     translator: str = "auto"
     voice: str = "auto"
     # Timing fit: how far a rendered line may be sped up or slowed down before it is re-translated.
-    max_speedup: float = 1.12
+    max_speedup: float = 1.2
     max_slowdown: float = 0.92
     max_retranslate: int = 2
     write_benchmark_manifest: bool = True

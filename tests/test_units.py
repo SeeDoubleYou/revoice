@@ -129,3 +129,21 @@ def test_script_can_be_saved_while_the_app_reads_it(tmp_path):
         for t in readers:
             t.join()
     assert not problems
+
+
+def test_a_take_is_cut_after_its_words():
+    sr = 24_000
+    rng = np.random.default_rng(1)
+
+    def say(seconds, level=0.2):
+        return (rng.standard_normal(int(seconds * sr)) * level).astype(np.float32)[:, None]
+
+    text = "Waarom zouden ze?"
+    words = np.concatenate([say(0.5), say(0.05, 1e-4), say(0.55)])      # a stop inside the last word
+    noise = np.concatenate([say(0.3, 1e-4), say(1.5, 0.15)])
+    take = np.concatenate([words, noise])
+    assert abs(len(dsp.cut_after_words(take, sr, 0.9, text)) / sr - 1.1) < 0.1
+    # The engine thought it was done far too early: a pause between the words does not end the take.
+    early = np.concatenate([say(0.3), say(0.2, 1e-4), say(0.8), noise])
+    assert abs(len(dsp.cut_after_words(early, sr, 0.0, text)) / sr - 1.3) < 0.1
+    assert len(dsp.cut_after_words(words, sr, 0.9, text)) == len(words)  # nothing to cut
