@@ -86,20 +86,22 @@ def pitch_track(x: np.ndarray, sr: int, frame: float = 0.04, hop: float = 0.01,
 
 def sustained_fraction(f0: np.ndarray, hop: float = 0.01, min_note: float = 0.25,
                        tolerance_semitones: float = 0.7) -> float:
-    """Share of voiced time spent in notes held for at least min_note seconds."""
+    """Share of voiced time spent in notes held for at least min_note seconds. A note stays near one
+    pitch (vibrato included); a spoken vowel that slides slowly does not count."""
     voiced = f0 > 0
     if voiced.sum() < 5:
         return 0.0
     cents = np.where(voiced, 12 * np.log2(np.maximum(f0, 1e-6) / 440.0), np.nan)
-    held = 0
-    run = 1
-    for i in range(1, len(cents)):
-        if voiced[i] and voiced[i - 1] and abs(cents[i] - cents[i - 1]) < tolerance_semitones:
+    held = run = 0
+    centre = 0.0        # average pitch of the note so far
+    for c in cents:
+        if run and abs(c - centre) < tolerance_semitones:       # False when c is unvoiced (nan)
+            centre += (c - centre) / (run + 1)
             run += 1
-        else:
-            if run * hop >= min_note:
-                held += run
-            run = 1
+            continue
+        if run * hop >= min_note:
+            held += run
+        run, centre = (0, 0.0) if np.isnan(c) else (1, c)
     if run * hop >= min_note:
         held += run
     return held / max(1, int(voiced.sum()))
@@ -117,4 +119,4 @@ def looks_sung(voice: np.ndarray, background: np.ndarray, sr: int, text: str = "
     f0 = pitch_track(voice, sr)
     held = sustained_fraction(f0)
     music = rms_db(background) > -40 and rms_db(background) > rms_db(voice) - 18
-    return held > 0.45 or (held > 0.3 and music)
+    return held > 0.6 or (held > 0.4 and music)

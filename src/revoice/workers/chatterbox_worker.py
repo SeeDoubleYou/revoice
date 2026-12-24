@@ -10,11 +10,17 @@ Reply:    {"ok": true, "sr": 24000, "seconds": 2.31}  or  {"ok": false, "error":
 """
 
 import json
+import os
 import sys
 import wave
 
 
 def main() -> None:
+    # Keep library prints off the reply channel. They start while the model loads.
+    out = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+
     import torch
     from chatterbox.mtl_tts import ChatterboxMultilingualTTS
 
@@ -22,8 +28,6 @@ def main() -> None:
     if device == "cuda" and not torch.cuda.is_available():
         device = "cpu"
     model = ChatterboxMultilingualTTS.from_pretrained(device=device)
-    out = sys.stdout
-    sys.stdout = sys.stderr            # keep library prints off the reply channel
     out.write(json.dumps({"ok": True, "ready": True, "device": device}) + "\n")
     out.flush()
     for line in sys.stdin:

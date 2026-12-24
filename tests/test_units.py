@@ -76,6 +76,9 @@ def test_singing_detector_tells_held_notes_from_gliding_pitch():
     assert dsp.looks_sung(held, silence, sr)
     assert not dsp.looks_sung(glide, silence, sr)
     assert dsp.looks_sung(glide, silence, sr, text="♪ la la ♪")
+    slide_f = 180 + 40 * np.sin(2 * np.pi * 0.7 * t)                        # slow spoken slide
+    slide = 0.3 * np.sin(2 * np.pi * np.cumsum(slide_f) / sr)
+    assert not dsp.looks_sung(slide, silence, sr)
 
 
 def test_choose_explicit_unavailable_engine_explains_fix(monkeypatch):
