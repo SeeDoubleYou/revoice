@@ -5,7 +5,7 @@
     revoice ui                                open the app in your browser
     revoice doctor [--to nl]                  which engines can run on this computer
     revoice jobs                              list jobs, finished and paused
-    revoice setup chatterbox                  install the local Dutch voice engine
+    revoice setup voxcpm                      install the local voice engine
 
 Ctrl+C pauses a run; the same command resumes it.
 """
@@ -31,7 +31,7 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="revoice",
         description="Dub a video into another language with the original voices.",
-        epilog="Other commands: `revoice ui`, `revoice doctor`, `revoice jobs`, `revoice setup chatterbox`. "
+        epilog="Other commands: `revoice ui`, `revoice doctor`, `revoice jobs`, `revoice setup voxcpm`. "
                "Ctrl+C pauses; the same command resumes.")
     p.add_argument("inputs", nargs="+", metavar="FILE", help="video file(s) or folder(s)")
     p.add_argument("--to", dest="to", default="nl", help="language to dub into (default: nl)")

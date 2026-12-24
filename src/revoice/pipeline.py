@@ -496,10 +496,46 @@ class Job:
                                    line={"id": u.id, "start": u.start, "text": u.translation,
                                          "speaker": names.get(u.speaker, u.speaker),
                                          "path": u.render.path if u.render else None})
+            if eng.local:
+                self._redo_unclear(script, lines, eng)
         finally:
             script.save(self.script_path)
             if hasattr(eng, "cleanup"):
                 eng.cleanup()
+
+    def _redo_unclear(self, script: Script, lines: list[Utterance], eng) -> None:
+        """Voice models slip now and then: a word swallowed or replaced. Listen to every take with
+        speech recognition, and record the unclear ones again, twice at most."""
+        listener = engines.TakeListener(self.ctx)
+        if listener.check():
+            return
+        eng.cleanup()       # the two models do not fit on a small card together
+        check = [u for u in lines if u.render]
+        score: dict[str, float] = {}
+        before: dict[str, tuple] = {}
+        for attempt in range(3):
+            self.progress.emit("voice", 1.0, f"listening back to {len(check)} lines")
+            heard = listener.clarity([(self.dir / u.render.path, u.translation) for u in check],
+                                     script.target_lang)
+            free_gpu_memory()
+            for u, now in zip(check, heard):
+                if u.id in before and now <= score[u.id]:       # no better: keep the earlier take
+                    u.render, u.take, u.flags, u.translation = before[u.id]
+                else:
+                    score[u.id] = now
+            check = [u for u in check if score[u.id] < 0.9]
+            if not check or attempt == 2:
+                break
+            for i, u in enumerate(check):
+                before[u.id] = (u.render, u.take, list(u.flags), u.translation)
+                self.progress.emit("voice", 1.0, f"again, more clearly: {i + 1} of {len(check)}")
+                u.take = attempt + u.take + 1
+                self._render_line(script, u, eng, None)
+            eng.cleanup()
+        for u in lines:
+            u.flags = [f for f in u.flags if not f.startswith("unclear")]
+            if score.get(u.id, 1.0) < 0.8:
+                u.flags.append("unclear: some words may be hard to understand")
 
     def rerender_line(self, line_id: str) -> tuple[Utterance, float | None]:
         """Record one line again after a review edit. Returns the line with its new take and the

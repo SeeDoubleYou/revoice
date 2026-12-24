@@ -46,6 +46,50 @@ class FasterWhisper(Transcriber):
         return Transcript(language=info.language, segments=out)
 
 
+def clearness(heard: str, wanted: str) -> float:
+    """How much of `wanted` was heard, 0..1, whatever the capitals, accents and punctuation."""
+    import difflib
+    import unicodedata
+
+    def plain(s: str) -> str:
+        s = unicodedata.normalize("NFKD", s.casefold())
+        return "".join(c for c in s if c.isalnum())     # "vis haakjes" is as clear as "vishaakjes"
+    return difflib.SequenceMatcher(None, plain(heard), plain(wanted), autojunk=False).ratio()
+
+
+class TakeListener:
+    """Listens to recorded takes with Whisper, to find the ones that went wrong."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+    def check(self) -> str | None:
+        """None if it can run here: with a graphics card, and Whisper already on this computer."""
+        if self.ctx.device != "cuda":
+            return "too slow without a graphics card"
+        if FasterWhisper.check():
+            return FasterWhisper.check()
+        from faster_whisper.utils import download_model
+        try:
+            download_model(FasterWhisper.model_size, local_files_only=True)
+        except Exception:
+            return "Whisper is not downloaded"
+        return None
+
+    def clarity(self, takes: list[tuple[Path, str]], lang: str) -> list[float]:
+        import numpy as np
+        import torch  # noqa: F401  (on Windows this loads the CUDA libraries Whisper needs)
+        from faster_whisper import WhisperModel
+        model = WhisperModel(FasterWhisper.model_size, device="cuda", compute_type="int8_float16")
+        out = []
+        for path, text in takes:
+            audio = media.load_audio(path, channels=1, sr=16_000)[:, 0]
+            segs, _ = model.transcribe(np.pad(audio, 4_800), language=lang,
+                                       condition_on_previous_text=False)
+            out.append(clearness(" ".join(s.text for s in segs), text))
+        return out
+
+
 class ElevenLabsScribe(Transcriber):
     """ElevenLabs Scribe speech-to-text: word timings and speaker labels in one call."""
 

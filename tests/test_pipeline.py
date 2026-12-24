@@ -285,6 +285,74 @@ def test_chatterbox_engine_talks_to_worker(clip, tmp_path, monkeypatch):
     assert all(u.render.engine == "chatterbox" for u in job.script().speech())
 
 
+FAKE_VOXCPM = """
+import json, os
+import numpy as np
+
+class VoxCPM:
+    def __init__(self, path, enable_denoiser, optimize, device):
+        self.tts_model = type("M", (), {"sample_rate": 48000})()
+    def generate(self, text, reference_wav_path=None, prompt_wav_path=None, prompt_text=None, **kw):
+        assert os.path.exists(reference_wav_path)
+        assert (prompt_wav_path is None) == (prompt_text is None)
+        with open(os.environ["VOX_LOG"], "a", encoding="utf-8") as f:
+            f.write(json.dumps([text, prompt_wav_path and os.path.basename(prompt_wav_path)]) + "\\n")
+        n = int(0.25 * len(text.split()) * 48000)
+        return 0.2 * np.sin(2 * np.pi * 150 * np.arange(n) / 48000)
+"""
+
+
+@pytest.fixture
+def vox(clip, tmp_path, monkeypatch):
+    """The real worker script, with stand-ins for torch and voxcpm."""
+    import sys
+
+    from revoice import setup
+    from revoice.workers import voxcpm_worker
+    fake = tmp_path / "fake_site"
+    model = fake / "voxcpm" / "modules" / "minicpm4"
+    model.mkdir(parents=True)
+    (fake / "torch.py").write_text(FAKE_TORCH + "manual_seed = lambda n: None\n")
+    (fake / "voxcpm" / "__init__.py").write_text(FAKE_VOXCPM)
+    for d in (model.parent, model):
+        (d / "__init__.py").write_text("")
+    (model / "model.py").write_text("class MiniCPMModel:\n    def setup_cache(self, b, n): pass\n")
+    log = tmp_path / "vox.log"
+    monkeypatch.setattr(setup, "voxcpm_ready", lambda: True)
+    monkeypatch.setattr(setup, "voxcpm_command", lambda device: (
+        [sys.executable, voxcpm_worker.__file__, device, "model"],
+        {"PYTHONPATH": str(fake), "VOX_LOG": str(log)}))
+    said = lambda: [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]  # noqa: E731
+    return engines.VoxCPMVoice(dub(clip, "en", source_lang="nl").ctx), said
+
+
+def test_voxcpm_speaks_every_line_from_a_sample_in_the_new_language(clip, vox):
+    voice, said = vox
+    job, res = _run(clip, {"voice": voice})
+    assert res.dubbed == 2 and voice._proc is None
+    samples = [t for t, prompt in said() if prompt is None]
+    lines = [(t, prompt) for t, prompt in said() if prompt]
+    assert samples and all(t.startswith("I was going to leave early") for t in samples)
+    assert len(lines) >= 2 and all(prompt.endswith(".en.wav") for _, prompt in lines)
+
+
+def test_unclear_takes_are_recorded_again_and_the_clearest_is_kept(clip, vox, monkeypatch):
+    voice, _ = vox
+    rounds = iter([[0.5, 1.0], [0.7], [0.6]])      # line 1: better the second time, worse the third
+    asked = []
+
+    def clarity(self, takes, lang):
+        asked.append([str(p) for p, _ in takes])
+        return next(rounds)
+    monkeypatch.setattr(engines.TakeListener, "check", lambda self: None)
+    monkeypatch.setattr(engines.TakeListener, "clarity", clarity)
+    job, res = _run(clip, {"voice": voice})
+    first, second = job.script().speech()
+    assert [len(a) for a in asked] == [2, 1, 1]
+    assert asked[1] != asked[2] and str(job.dir / first.render.path) == asked[1][0]
+    assert any(f.startswith("unclear") for f in first.flags) and not second.flags
+
+
 class _Msg:
     def __init__(self, payload):
         self.stop_reason = "end_turn"

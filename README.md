@@ -46,8 +46,8 @@ web page can't see where a file lives. Dubs started on the command line show up 
 | 1. Separate | Split voices from music and effects | Demucs `htdemucs_ft` | AudioShake dialogue / music+FX |
 | 2. Listen | Transcribe with word timings; tell voices apart | Whisper large-v3 (faster-whisper) + pyannote community-1 | ElevenLabs Scribe (speakers included) |
 | 3. Translate | Whole-film context, subtitles as hints, 3 candidates per line at different lengths | Claude (or a local model through Ollama) | Claude |
-| 4. Voice | Clone each character from their cleanest 20 to 90 s; the original line sets the emotion | Chatterbox Multilingual | ElevenLabs |
-| 5. Fit | Pick the candidate that fits; if a line still runs long, ask for a shorter one, then speed up at most ~12 % (formant-preserving) | | |
+| 4. Voice | Clone each character from their cleanest speech; a sample in the new language first, so the accent stays behind. Takes that came out unclear are recorded again | VoxCPM2 (or Chatterbox on a smaller card) | ElevenLabs v4 |
+| 5. Fit | Pick the candidate that fits; if a line still runs long, ask for a shorter one, then speed up at most ~20 % (formant-preserving) | | |
 | 6. Mix | Mute the original voice under each line, place the dub at the original level and stereo position, keep songs and other sounds, match the original loudness, mux | ffmpeg | |
 
 Everything a step makes is saved in a job folder (`~/.revoice/jobs/...`), including
@@ -68,7 +68,8 @@ Needs Python 3.10+ and [ffmpeg](https://ffmpeg.org/download.html) on the PATH (W
 ```bash
 pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
 pip install "revoice[local] @ git+https://github.com/SeeDoubleYou/revoice"
-revoice setup chatterbox        # Dutch voice engine, in its own environment
+revoice setup voxcpm            # voice engine, in its own environment (graphics card with 6 GB)
+revoice setup chatterbox        # instead, for a smaller card
 ```
 
 pyannote's model is gated: accept its terms at
@@ -154,7 +155,7 @@ pytest -q tests
 ```
 
 The tests run the whole pipeline on a generated clip with offline stand-in engines (no models, no
-network), plus request-shape tests for the Claude, ElevenLabs and Chatterbox engines.
+network), plus request-shape tests for the Claude, ElevenLabs, VoxCPM2 and Chatterbox engines.
 
 ## Personal use
 

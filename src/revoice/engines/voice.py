@@ -57,69 +57,51 @@ def chatterbox_python() -> str | None:
     return None
 
 
-class ChatterboxVoice(VoiceEngine):
-    """Chatterbox Multilingual (MIT, 23 languages including Dutch), on this computer.
+class WorkerVoice(VoiceEngine):
+    """A voice model on this computer that runs in a Python environment of its own, as its libraries
+    clash with ReVoice's. One JSON request per line in, one JSON reply per line out."""
 
-    Zero-shot cloning from a reference clip. For lines of 3 s or more the original line itself is the
-    reference, which carries its emotion over; short lines use the speaker's reference set. Runs in
-    its own Python environment (see workers/chatterbox_worker.py). Output carries Resemble's
-    inaudible watermark."""
-
-    name = "chatterbox"
+    title: str = ""
     tier = "standard"
-    description = "Chatterbox Multilingual on this computer (GPU recommended)"
-    languages = {"ar", "da", "de", "el", "en", "es", "fi", "fr", "he", "hi", "it", "ja", "ko",
-                 "ms", "nl", "no", "pl", "pt", "ru", "sv", "sw", "tr", "zh"}
-
-    @classmethod
-    def check(cls, ctx=None):
-        return None if chatterbox_python() else "run `revoice setup chatterbox`"
+    local = True
 
     def __init__(self, ctx):
         super().__init__(ctx)
         self._proc = None
 
+    def _command(self, device: str) -> tuple[list[str], dict[str, str]]:
+        """The worker's command, and what to add to its environment."""
+        raise NotImplementedError
+
     def _worker(self):
         import json
+        import os
         import subprocess
         if self._proc is None or self._proc.poll() is not None:
-            from ..workers import chatterbox_worker
             device = self.ctx.device if self.ctx.device in ("cuda", "mps") else "cpu"
-            self.ctx.progress.emit("voice", 0.0, "loading Chatterbox (first time downloads ~3 GB)")
+            self.ctx.progress.emit("voice", 0.0, f"loading {self.title}")
+            command, extra = self._command(device)
             self._proc = subprocess.Popen(
-                [chatterbox_python(), chatterbox_worker.__file__, device],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
+                encoding="utf-8", env={**os.environ, **extra})
             ready = self._proc.stdout.readline()
             if not ready or not json.loads(ready).get("ok"):
-                raise RuntimeError("Chatterbox worker failed to start; run "
-                                   "`revoice setup chatterbox` again")
+                raise RuntimeError(f"{self.title} failed to start; run "
+                                   f"`revoice setup {self.name}` again")
         return self._proc
 
-    def synthesize(self, text, speaker, utterance, emotion_ref, out):
+    def _ask(self, req: dict) -> dict:
         import json
-        ref = self.ctx.job_dir / speaker.voice_ref if speaker.voice_ref else None
-        prompt = emotion_ref if (emotion_ref and utterance.duration >= 3.0) else ref
-        exaggeration = 0.3 + 0.5 * expressiveness(utterance, emotion_ref, ref)
-        Path(out).parent.mkdir(parents=True, exist_ok=True)
-        tmp = Path(out).with_suffix(".cb.wav")
         proc = self._worker()
-        proc.stdin.write(json.dumps({
-            "text": text, "lang": self.ctx.options.target_lang,
-            "prompt": str(prompt) if prompt else None, "exaggeration": round(exaggeration, 3),
-            "cfg_weight": 0.5, "out": str(tmp)}) + "\n")
+        proc.stdin.write(json.dumps(req) + "\n")
         proc.stdin.flush()
         reply = proc.stdout.readline()
         if not reply:
-            raise RuntimeError("Chatterbox worker stopped unexpectedly")
+            raise RuntimeError(f"{self.title} stopped unexpectedly")
         data = json.loads(reply)
         if not data.get("ok"):
-            raise RuntimeError(f"Chatterbox: {data.get('error')}")
-        take = media.load_audio(tmp, channels=1)
-        if data.get("text_end") is not None:
-            take = dsp.cut_after_words(take, media.SR, data["text_end"], text)
-        media.save_audio(out, take)
-        tmp.unlink(missing_ok=True)
-        return Path(out)
+            raise RuntimeError(f"{self.title}: {data.get('error')}")
+        return data
 
     def cleanup(self):
         if self._proc and self._proc.poll() is None:
@@ -129,6 +111,139 @@ class ChatterboxVoice(VoiceEngine):
             except Exception:
                 self._proc.kill()
         self._proc = None
+
+
+# What a character says in the sample VoxCPM2 makes of their voice in the new language. Plain
+# speech with a pause in it; nobody hears it in the dub.
+SAMPLE_TEXT = {
+    "nl": "Eigenlijk wilde ik vroeg vertrekken. Toch bleef ik nog even zitten, want het was zo "
+          "gezellig met z’n allen.",
+    "en": "I was going to leave early. But then I stayed a little longer, because we were all having "
+          "such a good time.",
+    "de": "Eigentlich wollte ich früh gehen. Dann bin ich doch noch geblieben, weil es so gemütlich "
+          "war.",
+    "fr": "Au départ, je voulais partir tôt. Mais je suis resté encore un peu, parce qu’on "
+          "était bien ensemble.",
+    "es": "En realidad quería irme temprano. Pero me quedé un rato más, porque lo estábamos pasando "
+          "muy bien.",
+    "it": "In realtà volevo andare via presto. Poi però sono rimasto ancora un po’, perché si "
+          "stava così bene insieme.",
+    "pt": "Na verdade, eu queria sair cedo. Mas fiquei mais um pouco, porque estava tão bom com "
+          "todos juntos.",
+    "da": "Egentlig ville jeg gå tidligt. Men jeg blev alligevel lidt længere, fordi vi havde det så "
+          "hyggeligt.",
+    "sv": "Egentligen ville jag gå tidigt. Men jag stannade ändå en stund till, för vi hade det så "
+          "trevligt.",
+    "no": "Egentlig ville jeg gå tidlig. Men jeg ble likevel litt til, fordi vi hadde det så "
+          "hyggelig.",
+    "fi": "Oikeastaan halusin lähteä aikaisin. Jäin kuitenkin vielä hetkeksi, koska meillä oli niin "
+          "mukavaa.",
+    "pl": "Właściwie chciałem wyjść wcześnie. Ale zostałem jeszcze chwilę, bo było nam razem tak "
+          "miło.",
+    "ru": "Вообще-то я хотел уйти пораньше. Но остался ещё ненадолго, потому что нам было так хорошо "
+          "вместе.",
+    "tr": "Aslında erken çıkmak istiyordum. Ama biraz daha kaldım, çünkü hep birlikte çok güzel "
+          "vakit geçiriyorduk.",
+    "el": "Στην πραγματικότητα ήθελα να φύγω νωρίς. Όμως έμεινα λίγο ακόμα, γιατί περνούσαμε τόσο "
+          "ωραία όλοι μαζί.",
+    "ja": "本当は早く帰るつもりでした。でも、みんなといるのが楽しくて、もう少し残りました。",
+    "ko": "사실은 일찍 떠나려고 했어요. 그런데 다 같이 있는 게 너무 즐거워서 조금 더 있었어요.",
+    "zh": "其实我本来想早点走。不过大家在一起很开心，所以我又多坐了一会儿。",
+}
+
+
+class VoxCPMVoice(WorkerVoice):
+    """VoxCPM2 (Apache 2.0, 30 languages), on this computer.
+
+    Cloned straight from an English clip, a voice keeps some English in its Dutch. So each character
+    first says one sentence in the new language, and every line carries on from that sample, with the
+    original clip beside it to hold the likeness."""
+
+    name = "voxcpm"
+    title = "VoxCPM2"
+    description = "VoxCPM2 on this computer (needs a graphics card with 6 GB)"
+    languages = set(SAMPLE_TEXT)
+    REFERENCE = 20.0        # seconds of the original voice: more adds memory, not likeness
+
+    @classmethod
+    def check(cls, ctx=None):
+        from ..setup import voxcpm_ready
+        return None if voxcpm_ready() else "run `revoice setup voxcpm`"
+
+    def _command(self, device):
+        from ..setup import voxcpm_command
+        return voxcpm_command(device)
+
+    def _paths(self, speaker) -> tuple[Path, Path]:
+        ref = self.ctx.job_dir / speaker.voice_ref
+        lang = self.ctx.options.target_lang
+        return ref.with_suffix(".short.wav"), ref.with_suffix(f".{lang}.wav")
+
+    def prepare_speaker(self, speaker, reference):
+        short, sample = self._paths(speaker)
+        if sample.exists() and sample.stat().st_mtime >= Path(reference).stat().st_mtime:
+            return
+        media.save_audio(short, media.load_audio(reference, channels=1, start=0,
+                                                 end=self.REFERENCE))
+        text = SAMPLE_TEXT[self.ctx.options.target_lang]
+        part = sample.with_suffix(".part.wav")
+        for seed in range(1, 4):
+            data = self._ask({"text": text, "reference": str(short), "seed": seed,
+                              "out": str(part)})
+            if 3 <= data["seconds"] <= 12:      # else it broke off or rambled on
+                break
+        part.replace(sample)
+
+    def synthesize(self, text, speaker, utterance, emotion_ref, out):
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        req = {"text": text, "seed": utterance.take + 1, "out": str(out)}
+        if speaker.voice_ref:
+            short, sample = self._paths(speaker)
+            req.update(reference=str(short), prompt=str(sample),
+                       prompt_text=SAMPLE_TEXT[self.ctx.options.target_lang])
+        self._ask(req)
+        return Path(out)
+
+
+class ChatterboxVoice(WorkerVoice):
+    """Chatterbox Multilingual (MIT, 23 languages including Dutch), on this computer.
+
+    Zero-shot cloning from a reference clip. For lines of 3 s or more the original line itself is the
+    reference, which carries its emotion over; short lines use the speaker's reference set. Runs in
+    its own Python environment (see workers/chatterbox_worker.py). Output carries Resemble's
+    inaudible watermark."""
+
+    name = "chatterbox"
+    title = "Chatterbox"
+    description = "Chatterbox Multilingual on this computer (GPU recommended)"
+    languages = {"ar", "da", "de", "el", "en", "es", "fi", "fr", "he", "hi", "it", "ja", "ko",
+                 "ms", "nl", "no", "pl", "pt", "ru", "sv", "sw", "tr", "zh"}
+
+    @classmethod
+    def check(cls, ctx=None):
+        return None if chatterbox_python() else "run `revoice setup chatterbox`"
+
+    def _command(self, device):
+        from ..workers import chatterbox_worker
+        return [chatterbox_python(), chatterbox_worker.__file__, device], {}
+
+    def synthesize(self, text, speaker, utterance, emotion_ref, out):
+        ref = self.ctx.job_dir / speaker.voice_ref if speaker.voice_ref else None
+        prompt = emotion_ref if (emotion_ref and utterance.duration >= 3.0) else ref
+        exaggeration = 0.3 + 0.5 * expressiveness(utterance, emotion_ref, ref)
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(out).with_suffix(".cb.wav")
+        # An English reference passes its accent on; without guidance towards it, much less so.
+        data = self._ask({
+            "text": text, "lang": self.ctx.options.target_lang,
+            "prompt": str(prompt) if prompt else None, "exaggeration": round(exaggeration, 3),
+            "cfg_weight": 0.0, "out": str(tmp)})
+        take = media.load_audio(tmp, channels=1)
+        if data.get("text_end") is not None:
+            take = dsp.cut_after_words(take, media.SR, data["text_end"], text)
+        media.save_audio(out, take)
+        tmp.unlink(missing_ok=True)
+        return Path(out)
 
 
 class ElevenLabsVoice(VoiceEngine):

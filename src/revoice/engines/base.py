@@ -134,6 +134,7 @@ class Translator(Engine):
 
 class VoiceEngine(Engine):
     languages: ClassVar[set[str]] = set()
+    local: ClassVar[bool] = False       # a take costs only time, so an unclear one is redone
 
     @classmethod
     def supports(cls, lang: str | None) -> bool:

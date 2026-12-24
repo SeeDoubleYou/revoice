@@ -90,7 +90,8 @@ def test_choose_explicit_unavailable_engine_explains_fix(monkeypatch):
 def test_choose_never_autopicks_placeholder_voice(monkeypatch):
     for name in ("ELEVENLABS_API_KEY",):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(engines.ChatterboxVoice, "check", classmethod(lambda c, ctx=None: "x"))
+    for local in (engines.VoxCPMVoice, engines.ChatterboxVoice):
+        monkeypatch.setattr(local, "check", classmethod(lambda c, ctx=None: "x"))
     with pytest.raises(engines.EngineUnavailable):
         engines.choose("voice", "auto", "standard", "nl")
 
@@ -166,3 +167,10 @@ def test_the_playing_note_reaches_elevenlabs_but_is_never_read_by_older_models(m
         eng.model_id = model
         eng.synthesize("Eruit!", speaker, line, None, tmp_path / "a.wav")
     assert [b["text"] for b in sent] == ["[angry, loud] Eruit!", "Eruit!"]
+
+
+def test_clearness_ignores_spelling_but_not_words():
+    from revoice.engines.transcription import clearness
+    assert clearness("Mijn nieuwe vis haakjes", "Mijn nieuwe vishaakjes?") == 1.0
+    assert clearness("En meneer Fisjakis.", "Mijn nieuwe vishaakjes?") < 0.8
+    assert clearness("", "Hoi.") == 0.0

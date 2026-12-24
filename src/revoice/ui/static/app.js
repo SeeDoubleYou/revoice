@@ -763,7 +763,7 @@ function settingsScreen() {
   let last = '';
   const stop = poll(async () => {
     const s = await loadSystem(recall('to') || 'nl');
-    const key = JSON.stringify([s.setup, s.chatterbox, s.keys, s.plan]);
+    const key = JSON.stringify([s.setup, s.voices, s.voice_offer, s.keys, s.plan]);
     if (key === last) return;
     const typing = keysBox.contains(document.activeElement) && document.activeElement.value;
     last = key;
@@ -776,10 +776,12 @@ function settingsScreen() {
     fill(voice, h('h2', 'Voices on this computer'),
       s.setup.running ? [h('p', 'Installing the voice engine. This can take a while.'), h('progress', { 'aria-label': 'Installing' }),
         h('p.muted.small.mono', s.setup.log)]
-        : s.chatterbox ? h('p.good', '✓ The voice engine (Chatterbox) is installed.')
-          : [h('p.muted', 'Standard quality needs a free voice engine, Chatterbox. It is a large download of several gigabytes, and works best with an NVIDIA graphics card.'),
+        : [s.voices.length ? h('p.good', `✓ Installed: ${s.voices.join(' and ')}.`) : null,
+          s.voice_offer ? [h('p.muted', s.voices.length
+            ? `${s.voice_offer.title} is the better voice engine for this computer. It is free, and a download of about 8 GB.`
+            : `Standard quality needs a free voice engine, ${s.voice_offer.title}. It is a large download of several gigabytes, and works best with an NVIDIA graphics card.`),
             s.setup.error ? h('p.bad', `Installing failed: ${s.setup.error}`) : null,
-            h('div', h('button.primary', { onclick: act(async () => { await post('setup/voice'); }) }, 'Install the voice engine'))]);
+            h('div', h('button.primary', { onclick: act(async () => { await post('setup/voice'); }) }, 'Install the voice engine'))] : null]);
   }
   const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
   const where = {

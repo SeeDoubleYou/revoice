@@ -25,6 +25,7 @@ from .. import __version__, engines, keys, media
 from ..languages import LANGUAGES, from_container_tag, resolve
 from ..options import LOUDNESS_PRESETS, Options
 from ..pipeline import check_part, output_path
+from ..setup import best_local_voice
 from ..subtitles import find_subtitles, read_srt, subtitle_language
 from . import files, preview
 from .jobs import JobManager, UserError, uploads_root
@@ -55,6 +56,7 @@ class App:
         self.defaults = defaults or {}
         self.device: str | None = None
         self.setup: dict = {"running": False, "log": "", "error": None}
+        self._best_voice: str | None = None
         self._setup_lock = threading.Lock()
         threading.Thread(target=self._detect_device, daemon=True).start()
 
@@ -96,12 +98,21 @@ class App:
             ffmpeg = False
         return {"version": __version__, "ffmpeg": ffmpeg, "device": self.device,
                 "plan": self.plan(lang), "keys": keys.status(), "setup": self.setup,
-                "chatterbox": engines.ChatterboxVoice.check() is None,
+                "voices": [e.title for e in (engines.VoxCPMVoice, engines.ChatterboxVoice)
+                           if e.check() is None],
+                "voice_offer": self.voice_offer(),
                 "languages": [{"code": x.code, "name": x.name, "native": x.native,
                                "ready": x.ready} for x in LANGUAGES.values()],
                 "loudness": list(LOUDNESS_PRESETS)}
 
-    def install_chatterbox(self) -> None:
+    def voice_offer(self) -> dict | None:
+        """The voice engine Settings offers to install, None when the best one is here."""
+        if self._best_voice is None:
+            self._best_voice = best_local_voice()       # asks the graphics driver: once is enough
+        cls = engines.get("voice", self._best_voice)
+        return None if cls.check() is None else {"name": cls.name, "title": cls.title}
+
+    def install_voice(self) -> None:
         with self._setup_lock:
             if self.setup["running"]:
                 return
@@ -109,7 +120,7 @@ class App:
         threading.Thread(target=self._install, daemon=True).start()
 
     def _install(self) -> None:
-        proc = subprocess.Popen([sys.executable, "-m", "revoice", "setup", "chatterbox"],
+        proc = subprocess.Popen([sys.executable, "-m", "revoice", "setup", best_local_voice()],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 encoding="utf-8", errors="replace")
         last = ""
@@ -367,7 +378,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def setup_voice(self) -> None:
         self._body()
-        self.app.install_chatterbox()
+        self.app.install_voice()
         self._json({"ok": True})
 
     # ---- dubs ----------------------------------------------------------------------------------
