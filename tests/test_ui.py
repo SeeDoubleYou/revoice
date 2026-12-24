@@ -173,6 +173,17 @@ def test_cancel_throws_the_work_away(client, clip):
     assert not clip.with_name("clip.en.mp4").exists()
 
 
+def test_part_of_a_film(client, clip):
+    info = client("GET", f"probe?path={quote(str(clip))}&to=en&start=0:03&length=3")
+    assert info["dubbed"] == 3 and info["output"].endswith("clip 0.03-0.06.en.mp4")
+    e = client("GET", f"probe?path={quote(str(clip))}&to=en&start=5:00", status=400)
+    assert "only 0:0" in e["error"]
+    job = _dub(client, clip, options={"start": "0:03", "length": "3"})
+    d = client.wait(job, "done")
+    assert d["name"] == "clip.mp4 (0:03\u20130:06)" and abs(d["duration"] - 3) < 0.2
+    assert client.raw("GET", f"/api/jobs/{job}/clip/0/dub.mp4")[0].status == 200
+
+
 def test_problems_are_reported(client, clip):
     assert "not found" in client("POST", "jobs", {"path": "/nope.mkv"}, status=400)["error"]
     e = client("POST", "jobs", {"path": str(clip), "to": "en",

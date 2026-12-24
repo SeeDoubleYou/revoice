@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ..languages import LANGUAGES
 from .base import LineRequest, Translator, env, module_missing
@@ -233,12 +235,17 @@ class OllamaTranslator(Translator):
     name = "ollama"
     tier = "standard"
     description = "local LLM through Ollama (free, offline; quality depends on the model)"
-    url = env("OLLAMA_HOST") or "http://localhost:11434"
+    url = env("OLLAMA_HOST") or "http://127.0.0.1:11434"
     model = env("REVOICE_OLLAMA_MODEL") or "qwen3:32b"
 
     @classmethod
     def check(cls, ctx=None):
         try:
+            # Windows takes 2 s to say that nothing listens on a port; the app asks this often.
+            at = urlsplit(cls.url)
+            local = at.hostname in ("127.0.0.1", "localhost")
+            socket.create_connection((at.hostname, at.port or (443 if at.scheme == "https" else 80)),
+                                     timeout=0.4 if local else 2).close()
             tags = request_json("GET", f"{cls.url}/api/tags", timeout=2, retries=0)
         except Exception:
             return "start Ollama (https://ollama.com) or set OLLAMA_HOST"

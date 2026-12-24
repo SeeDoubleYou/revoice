@@ -23,7 +23,8 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from .. import __version__, engines, keys, media
 from ..languages import LANGUAGES, from_container_tag, resolve
-from ..options import LOUDNESS_PRESETS
+from ..options import LOUDNESS_PRESETS, Options
+from ..pipeline import check_part, output_path
 from ..subtitles import find_subtitles
 from . import files, preview
 from .jobs import JobManager, UserError, uploads_root
@@ -120,12 +121,18 @@ class App:
         self.setup = {"running": False, "log": last, "error": None if ok else last or "It failed."}
 
 
-def probe(path: str, target: str) -> dict:
+def probe(path: str, target: str, start: str = "", length: str = "") -> dict:
     """The facts the Start screen shows about a picked file."""
     p = Path(path).expanduser().resolve()
     if not p.is_file():
         raise UserError("This file was not found.", 404)
     info = media.probe(p)
+    opts = Options(target_lang=target, start=start, length=length)
+    opts.validate()
+    check_part(opts, info.duration)
+    dubbed = info.duration - (opts.start or 0.0)
+    if opts.length is not None:
+        dubbed = min(dubbed, opts.length)
     audio = media.pick_audio_stream(info)
     lang = from_container_tag(audio.language)
     subs = {from_container_tag(s.language) for s in info.of("subtitle")
@@ -133,12 +140,12 @@ def probe(path: str, target: str) -> dict:
     # Files next to the film only: extracting the tracks inside it takes a while on a big film.
     sidecars = find_subtitles(p, media.MediaInfo(str(p), 0, ""), p.parent)
     found = {x.code for x in subs} | set(sidecars)
-    return {"path": str(p), "name": p.name, "duration": info.duration,
+    return {"path": str(p), "name": p.name, "duration": info.duration, "dubbed": dubbed,
             "size": p.stat().st_size, "language": lang.name if lang else None,
             "language_code": lang.code if lang else None,
             "channels": audio.channels, "subtitles": [LANGUAGES[c].name for c in sorted(found)],
             "hints": target in found, "video": info.has_video,
-            "output": str(media.output_path_for(p, target))}
+            "output": str(output_path(p, opts, info.duration))}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -303,7 +310,8 @@ class Handler(BaseHTTPRequestHandler):
         self._json(files.listing(self.query.get("path"), exts))
 
     def probe(self) -> None:
-        self._json(probe(self.query.get("path", ""), resolve(self.query.get("to", "nl")).code))
+        self._json(probe(self.query.get("path", ""), resolve(self.query.get("to", "nl")).code,
+                         self.query.get("start", ""), self.query.get("length", "")))
 
     def locate(self) -> None:
         b = self._body()
@@ -416,7 +424,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def clip(self, job: str, index: str, track: str) -> None:
         folder = self.app.jobs.folder(job)
-        video = Path(self.app.jobs.state(job).get("input", ""))
+        state = self.app.jobs.state(job)
+        video = Path(state.get("source") or state.get("input", ""))
         if not video.is_file():
             raise UserError("The original file has moved, so it can't be played here.", 404)
         sound = folder / ("out/dub_mix.wav" if track == "dub" else "audio/original.wav")

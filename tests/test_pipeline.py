@@ -163,6 +163,59 @@ def test_cli_full_run_with_engine_flags(clip, capsys):
     assert "Done in" in out and clip.with_name("clip.en.mp4").exists()
 
 
+def test_part_of_a_film(clip):
+    job, res = _run(clip, start="0:02.8", length=3)
+    assert res.output == clip.with_name("clip 0.02-0.05.en.mp4")
+    info = probe(res.output)
+    assert abs(info.duration - 3) < 0.2 and len(info.of("audio")) == 2
+    # Subtitles are cut with the film and timed from the start of the part.
+    assert "00:00:00,200 --> 00:00:02,700" in (job.dir / "subs" / "part.nl.srt").read_text()
+    assert dub(clip, "en", source_lang="nl").dir != job.dir     # the whole film is another job
+    with pytest.raises(ValueError, match="only 0:0"):
+        dub(clip, "en", start=60).run()
+    with pytest.raises(ValueError, match="not a time"):
+        dub(clip, "en", start="soon")
+
+
+def _offline(clip, **kw):
+    return dub(clip, "en", source_lang="nl", voice="placeholder", translator="hints",
+               separator="none", transcriber="subtitles", diarizer="single", **kw)
+
+
+def test_says_first_when_nothing_can_be_translated(clip):
+    hint = clip.with_name("clip.en.srt")
+    text = hint.read_text(encoding="utf-8")
+    hint.unlink()
+    job = _offline(clip)
+    with pytest.raises(engines.EngineUnavailable, match="no English subtitles"):
+        job.run()
+    assert job.state["done"] == []              # before any slow step
+    hint.write_text(text, encoding="utf-8")
+    with pytest.raises(engines.EngineUnavailable, match="no lines in this part"):
+        _offline(clip, start=6).run()
+    assert _offline(clip).run().dubbed == 2
+
+
+def test_a_dub_that_got_no_translation_tries_again(clip):
+    """An earlier version finished translating with nothing, then failed on empty subtitles."""
+    job = _offline(clip)
+    job.run()
+    script = job.script()
+    for u in script.utterances:
+        u.translation = u.render = None
+    script.save(job.script_path)
+    job.state["done"].remove("mix")
+    job._save_state()
+    assert _offline(clip).run().dubbed == 2
+
+
+def test_a_clip_without_speech_is_still_written(clip):
+    clip.with_name("clip.nl.srt").write_text(
+        "1\n00:00:06,000 --> 00:00:08,000\nHahaha!\n", encoding="utf-8")
+    res = _offline(clip).run()
+    assert res.dubbed == 0 and not probe(res.output).of("subtitle")
+
+
 def test_cli_rejects_same_language(clip, capsys):
     code = main([str(clip), "--to", "nl", "--from", "nl", "--engine", "voice=placeholder",
                  "--engine", "separator=none", "--engine", "transcriber=subtitles",

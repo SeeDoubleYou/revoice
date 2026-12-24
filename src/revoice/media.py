@@ -226,10 +226,24 @@ def extract_subtitle(path: str | Path, stream: int, dst: str | Path) -> Path:
 _KEEP_CONTAINERS = {".mkv", ".mp4", ".m4v", ".mov"}
 
 
-def output_path_for(input_path: Path, lang_code: str) -> Path:
-    """'Home Alone (1990).mkv' -> 'Home Alone (1990).nl.mkv' next to the input."""
+def cut(src: str | Path, dst: str | Path, start: float, length: float | None) -> Path:
+    """A part of a film as a file of its own: the picture and every audio track. Encoded again,
+    because a copied picture can only start at a key frame, seconds away from the asked time."""
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    span = ["-ss", f"{start:.3f}"] + (["-t", f"{length:.3f}"] if length is not None else [])
+    _run(["ffmpeg", "-v", "error", "-nostdin", "-y", *span, "-i", str(src),
+          "-map", "0:V:0?", "-map", "0:a", "-map_chapters", "-1",
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+          "-c:a", "aac", "-b:a", "320k", str(dst)])
+    return dst
+
+
+def output_path_for(input_path: Path, lang_code: str, part: str = "") -> Path:
+    """'Home Alone (1990).mkv' -> 'Home Alone (1990).nl.mkv' next to the input. `part` goes before
+    the language: 'Home Alone (1990) 10m00s-12m00s.nl.mkv'."""
     ext = input_path.suffix.lower() if input_path.suffix.lower() in _KEEP_CONTAINERS else ".mkv"
-    return input_path.with_name(f"{input_path.stem}.{lang_code}{ext}")
+    return input_path.with_name(f"{input_path.stem}{part}.{lang_code}{ext}")
 
 
 def mux(*, video: str | Path, dub_audio: str | Path, out: str | Path, info: MediaInfo,

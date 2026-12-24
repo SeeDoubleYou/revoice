@@ -6,6 +6,7 @@ control is a new field here plus a widget, never a pipeline change.
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -19,11 +20,33 @@ LOUDNESS_PRESETS: dict[str, tuple[float, float] | None] = {
 }
 
 
+def parse_time(value: str | float | None) -> float | None:
+    """Seconds from '1:02:30', '2:00', '90' or a number; None when empty."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = value.strip()
+    if not re.fullmatch(r"(\d+:)?(\d+:)?\d+([.,]\d+)?", text):
+        raise ValueError(f"'{value}' is not a time. Write it like 1:02:30, 2:00 or 90 (seconds).")
+    seconds = 0.0
+    for part in text.replace(",", ".").split(":"):
+        seconds = seconds * 60 + float(part)
+    return seconds
+
+
+def format_time(seconds: float) -> str:
+    h, rest = divmod(int(seconds), 3600)
+    return f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60}:{rest % 60:02d}"
+
+
 @dataclass
 class Options:
     target_lang: str = "nl"
     source_lang: str | None = None            # None: detect
     subs: list[str] = field(default_factory=list)   # extra subtitle files to use as hints
+    start: float | None = None                # dub only a part: where it starts, in seconds ...
+    length: float | None = None               # ... and how long it is (None: to the end)
     quality: str = "standard"                 # standard (local or cheap engines) | premium (paid APIs)
     output: str | None = None                 # None: next to the input as "<name>.<lang>.<ext>"
     loudness: str = "match"
@@ -47,7 +70,16 @@ class Options:
     def to_dict(self) -> dict:
         return asdict(self)
 
+    @property
+    def is_part(self) -> bool:
+        return self.start is not None or self.length is not None
+
     def validate(self) -> None:
+        self.start, self.length = parse_time(self.start) or None, parse_time(self.length)
+        if self.start is not None and self.start < 0:
+            raise ValueError("the start time can't be negative")
+        if self.length is not None and self.length < 1:
+            raise ValueError("the length must be at least 1 second")
         if self.quality not in ("standard", "premium"):
             raise ValueError("quality must be 'standard' or 'premium'")
         if self.loudness not in LOUDNESS_PRESETS:

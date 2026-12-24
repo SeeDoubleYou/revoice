@@ -21,8 +21,8 @@ from pathlib import Path
 from . import __version__, engines, keys
 from .events import STEPS, Event
 from .languages import LANGUAGES, resolve
-from .options import LOUDNESS_PRESETS, Options
-from .pipeline import STAGES, Job, default_jobs_root
+from .options import LOUDNESS_PRESETS, Options, format_time, parse_time
+from .pipeline import STAGES, Job, default_jobs_root, output_path
 
 VIDEO_EXT = {".mkv", ".mp4", ".m4v", ".mov", ".avi", ".webm", ".ts", ".m2ts", ".wmv", ".mpg"}
 
@@ -39,6 +39,10 @@ def _parser() -> argparse.ArgumentParser:
                                                   "(default: detect)")
     p.add_argument("--subs", action="append", default=[], metavar="SRT",
                    help="subtitle file to use as a translation hint (name it Movie.nl.srt)")
+    p.add_argument("--start", metavar="TIME", help="dub only a part: where it starts, "
+                                                   "e.g. 1:02:30 or 90 (seconds)")
+    p.add_argument("--length", metavar="TIME", help="how long that part is, e.g. 2:00 "
+                                                    "(default: to the end)")
     p.add_argument("--quality", choices=["standard", "premium"], default="standard",
                    help="premium uses paid APIs (ElevenLabs, AudioShake) where keys are set")
     p.add_argument("-o", "--output", help="output file (default: next to the input, "
@@ -118,6 +122,7 @@ def _is_our_output(p: Path) -> bool:
 
 def _options(args, target: str) -> Options:
     o = Options(target_lang=target, source_lang=args.source, subs=args.subs,
+                start=parse_time(args.start), length=parse_time(args.length),
                 quality=args.quality, output=args.output, loudness=args.loudness,
                 lipsync=args.lipsync, songs=args.songs, device=args.device,
                 work_dir=args.work_dir)
@@ -194,7 +199,10 @@ def _estimate(job: Job) -> int:
             print(f"  {stage:12} {cls.name:15} {cls.description}")
         except engines.EngineUnavailable as e:
             print(f"  {stage:12} {'(none)':15} {str(e).splitlines()[0]}")
-    print(f"Output: {o.output or media.output_path_for(job.input, o.target_lang)}")
+    if o.is_part:
+        print(f"Part: from {format_time(o.start or 0)}, "
+              + (f"{format_time(o.length)} long" if o.length is not None else "to the end"))
+    print(f"Output: {o.output or output_path(job.input, o, info.duration)}")
     return 0
 
 

@@ -22,9 +22,9 @@ from . import dsp, engines, media
 from .atomic import read_text, replace
 from .events import Event, Listener, Progress
 from .languages import LANGUAGES, from_container_tag, resolve
-from .options import LOUDNESS_PRESETS, Options
+from .options import LOUDNESS_PRESETS, Options, format_time
 from .script import Render, Script, Utterance, Word
-from .subtitles import Cue, find_subtitles, overlapping_text, read_srt, write_srt
+from .subtitles import Cue, cut_cues, find_subtitles, overlapping_text, read_srt, write_srt
 
 SR = media.SR
 STAGES = ["prepare", "separate", "transcribe", "translate", "voice", "mix"]
@@ -34,12 +34,34 @@ def default_jobs_root() -> Path:
     return Path(os.environ.get("REVOICE_HOME", Path.home() / ".revoice")) / "jobs"
 
 
-def job_id(input_path: Path, target_lang: str) -> str:
-    """Folder name of a job: the same file and language always map to the same job."""
+def job_id(input_path: Path, target_lang: str, start: float | None = None,
+           length: float | None = None) -> str:
+    """Folder name of a job: the same file (or part of it) and language always map to the same job."""
     st = input_path.stat()
     key = f"{input_path}|{st.st_size}|{int(st.st_mtime)}|{target_lang}"
+    if start is not None or length is not None:
+        key += f"|{start or 0:.3f}+{length or 0:.3f}"
     slug = re.sub(r"[^A-Za-z0-9]+", "-", input_path.stem).strip("-")[:40] or "job"
     return f"{slug}-{target_lang}-{hashlib.sha1(key.encode()).hexdigest()[:8]}"
+
+
+def output_path(input_path: Path, options: Options, duration: float | None = None) -> Path:
+    """Where the new file goes when nobody chose a name."""
+    part = ""
+    if options.is_part:
+        start = options.start or 0.0
+        end = start + options.length if options.length is not None else duration
+        if duration and end:
+            end = min(end, duration)
+        name = lambda t: format_time(t).replace(":", ".")  # noqa: E731  (no colons on Windows)
+        part = f" {name(start)}-{name(end) if end else 'end'}"
+    return media.output_path_for(input_path, options.target_lang, part)
+
+
+def check_part(options: Options, duration: float) -> None:
+    if options.start is not None and duration and options.start >= duration:
+        raise ValueError(f"The part starts at {format_time(options.start)}, but this film is only "
+                         f"{format_time(duration)} long.")
 
 
 def free_gpu_memory() -> None:
@@ -94,7 +116,8 @@ class Job:
         self.options = options
         self.progress = Progress(listeners)
         self.dir = Path(options.work_dir) if options.work_dir else \
-            default_jobs_root() / job_id(self.input, options.target_lang)
+            default_jobs_root() / job_id(self.input, options.target_lang,
+                                           options.start, options.length)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.state_path = self.dir / "job.json"
         self.state = self._load_state()
@@ -162,6 +185,8 @@ class Job:
     def run(self) -> Result:
         started = time.monotonic()
         media.require_ffmpeg()
+        if self._done("translate") and self._nothing_translated():
+            self.reset_from("translate")        # e.g. a key was added after an earlier try
         for stage in STAGES:
             if self._done(stage):
                 self.progress.skip(stage, "already done (resumed)")
@@ -190,17 +215,63 @@ class Job:
 
     # ---- 1. prepare ----------------------------------------------------------------------------
 
+    @property
+    def source(self) -> Path:
+        """The film being dubbed: the input, or the part cut out of it."""
+        return Path(self.state.get("source") or self.input)
+
+    def _nothing_translated(self) -> bool:
+        speech = self.script().speech() if self.script_path.exists() else []
+        return bool(speech) and not any(u.translation for u in speech)
+
+    def _check_can_translate(self, subs: dict[str, Path]) -> None:
+        """Without a translator the subtitles are the translation, so there must be some. Checked
+        first, before the slow steps."""
+        if "translator" in self.engine_overrides:
+            return
+        cls, _ = engines.choose("translator", self.options.translator, self.options.quality,
+                                None, self.ctx)
+        if cls is not engines.SubtitleHintTranslator:
+            return
+        lang = LANGUAGES[self.options.target_lang]
+        path = subs.get(lang.code)
+        if path and read_srt(path):
+            return
+        found = f"The {lang.name} subtitles have no lines in this part" if path else \
+            f"There are no {lang.name} subtitles for this film"
+        raise engines.EngineUnavailable(
+            f"{found} and no translator is set up, so there is nothing to translate with. Add a "
+            f"Claude API key in the app's Settings (or set ANTHROPIC_API_KEY), or add "
+            f"{lang.name} subtitles (name them {self.input.stem}.{lang.code}.srt).")
+
     def _stage_prepare(self) -> None:
-        info = media.probe(self.input)
+        film = media.probe(self.input)
+        check_part(self.options, film.duration)
+        subs = self._find_subs(film)
+        self._check_can_translate(subs)
+        self.state["subtitles"] = {k: str(v) for k, v in subs.items()}
+        self.state.pop("source", None)
+        if self.options.is_part:
+            self.progress.emit("prepare", 0.1, "cutting out the part to dub")
+            aside, cut = self.dir / "part.tmp.mkv", self.dir / "part.mkv"
+            media.cut(self.input, aside, self.options.start or 0.0, self.options.length)
+            replace(aside, cut)
+            self.state["source"] = str(cut)
+        info = media.probe(self.source) if self.options.is_part else film
         stream = media.pick_audio_stream(info, self.options.source_lang)
         tag_lang = from_container_tag(stream.language)
         self.state["media"] = {"duration": info.duration, "audio_stream": stream.index,
                                "audio_channels": stream.channels,
                                "audio_lang": tag_lang.code if tag_lang else None,
                                "has_video": info.has_video}
-        self.progress.emit("prepare", 0.2, f"decoding audio track {stream.index}")
-        audio = media.load_audio(self.input, stream=stream.index, channels=2)
+        self.progress.emit("prepare", 0.6, f"decoding audio track {stream.index}")
+        audio = media.load_audio(self.source, stream=stream.index, channels=2)
         media.save_audio(self.dir / "audio" / "original.wav", audio)
+        if subs:
+            self.progress.info("prepare", "subtitles found: " + ", ".join(sorted(subs)))
+
+    def _find_subs(self, info: media.MediaInfo) -> dict[str, Path]:
+        (self.dir / "subs").mkdir(exist_ok=True)        # tracks inside the film are saved here
         # Never take our own earlier dub script as a hint.
         subs = find_subtitles(self.input, info, self.dir / "subs",
                               ignore=self.state.get("sidecar"))
@@ -208,9 +279,13 @@ class Job:
             p = Path(extra)
             lang = _lang_of_sub(p) or self.options.target_lang
             subs[lang] = p
-        self.state["subtitles"] = {k: str(v) for k, v in subs.items()}
-        if subs:
-            self.progress.info("prepare", "subtitles found: " + ", ".join(sorted(subs)))
+        if self.options.is_part:
+            start = self.options.start or 0.0
+            end = start + self.options.length if self.options.length is not None else float("inf")
+            subs = {lang: write_srt(cut_cues(read_srt(p), start, end),
+                                    self.dir / "subs" / f"part.{lang}.srt")
+                    for lang, p in subs.items()}
+        return subs
 
     # ---- 2. separate ---------------------------------------------------------------------------
 
@@ -334,6 +409,8 @@ class Job:
 
     def _stage_translate(self) -> None:
         script = self.script()
+        self._check_can_translate({k: Path(v) for k, v in
+                                   self.state.get("subtitles", {}).items()})
         tr = self._engine("translator", "translate")
         self.progress.emit("translate", 0.02, f"using {tr.name}")
         try:
@@ -351,9 +428,15 @@ class Job:
             for u in todo:
                 u.candidates = cands.get(u.id, [])
                 u.translation = self._pick_candidate(script, u, u.candidates)
-                if not u.translation:
+                if not u.translation and not any(f.startswith("untranslated") for f in u.flags):
                     u.flags.append("untranslated: original voice kept")
         script.save(self.script_path)
+        if self._nothing_translated():
+            raise RuntimeError("None of the lines got a translation, so there is nothing to dub. "
+                               + ("The subtitles don't line up with what is said; a Claude API key "
+                                  "in Settings translates without them."
+                                  if isinstance(tr, engines.SubtitleHintTranslator) else
+                                  f"The translator ({tr.name}) returned no lines; try again."))
         self._translator = tr
 
     def _line_request(self, script: Script, u: Utterance) -> engines.LineRequest:
@@ -577,28 +660,31 @@ class Job:
         tmp.unlink(missing_ok=True)
 
         # Translated subtitles (the dub script) as a by-product.
-        srt = out_dir / f"dub.{script.target_lang}.srt"
-        write_srt([Cue(u.start, max(u.end, u.start + (u.render.duration if u.render else 0)),
-                       u.translation) for u in script.speech() if u.translation], srt)
+        cues = [Cue(u.start, max(u.end, u.start + (u.render.duration if u.render else 0)),
+                    u.translation) for u in script.speech() if u.translation]
+        # Nobody speaks: no subtitles, as ffmpeg refuses an empty file.
+        srt = write_srt(cues, out_dir / f"dub.{script.target_lang}.srt") if cues else None
 
         self.progress.emit("mix", 0.75, "writing the file")
         lang = LANGUAGES[script.target_lang]
         out = Path(self.options.output) if self.options.output else \
-            self._free_path(media.output_path_for(self.input, lang.code), "output")
-        info = media.probe(self.input)
+            self._free_path(output_path(self.input, self.options,
+                                        media.probe(self.input).duration), "output")
+        info = media.probe(self.source)
         # Write aside, then rename: a pause or a full disk never leaves a broken film behind.
         part = out.with_name(f"{out.stem}.part{out.suffix}")
         try:
-            media.mux(video=self.input, dub_audio=final, out=part, info=info, lang_iso3=lang.iso3,
+            media.mux(video=self.source, dub_audio=final, out=part, info=info, lang_iso3=lang.iso3,
                       lang_name=lang.native, srt=srt,
                       keep_original_audio=self.options.keep_original_audio)
             replace(part, out)
         finally:
             part.unlink(missing_ok=True)
         self.state["output"] = str(out)
-        sidecar = self._free_path(out.with_suffix(".srt"), "sidecar")
-        sidecar.write_bytes(srt.read_bytes())
-        self.state["sidecar"] = str(sidecar)
+        if srt:
+            sidecar = self._free_path(out.with_suffix(".srt"), "sidecar")
+            sidecar.write_bytes(srt.read_bytes())
+            self.state["sidecar"] = str(sidecar)
         if self.options.write_benchmark_manifest:
             self._write_bench_manifest(script)
 
@@ -623,7 +709,7 @@ class Job:
             "id": self.dir.name,
             "source_lang": script.source_lang,
             "target_lang": script.target_lang,
-            "video": rel(self.input),
+            "video": rel(self.source),
             "original_audio": rel(self.dir / "audio" / "original.wav"),
             "original_dialogue": rel(self.dir / "out" / "original_dialogue.flac"),
             "segments": [

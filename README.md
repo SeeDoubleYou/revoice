@@ -98,6 +98,8 @@ revoice FILE [FILE or FOLDER ...] [--to nl] [options]
   --to LANG             language to dub into: nl, Dutch, Nederlands ... (default nl)
   --from LANG           spoken language of the original (default: detect)
   --subs FILE.srt       extra subtitles as translation hints (name them Movie.nl.srt)
+  --start 1:02:30       dub only a part: where it starts (1:02:30, 2:00 or seconds) ...
+  --length 2:00         ... and how long it is (default: to the end)
   --quality premium     use paid APIs where keys are set
   -o FILE               output file
   --loudness PRESET     match (default: same as the original), ebu, atsc, home, web
@@ -110,6 +112,13 @@ revoice ui              the app; --port, --no-browser, --engine STAGE=NAME
 revoice doctor          what this computer can run
 revoice jobs            finished and paused jobs
 ```
+
+With `--start` or `--length` (in the app: "Dub only a part") the new file holds only that part, named
+`Movie 1.02.30-1.04.30.nl.mkv`. The film's own subtitles are cut to match. The picture of a part is
+encoded again; a whole film keeps its picture untouched.
+
+Without Claude or a local model, the subtitles in the new language are the translation, so ReVoice
+needs those and says so before it starts.
 
 Subtitles are found automatically: text subtitle tracks inside the file, and `Movie.*.srt` files
 next to it (`Movie.nl.srt`, `Movie.Dutch.srt`, `Movie.en.sdh.srt`).

@@ -81,6 +81,12 @@ def write_srt(cues: list[Cue], path: str | Path) -> Path:
     return Path(path)
 
 
+def cut_cues(cues: list[Cue], start: float, end: float) -> list[Cue]:
+    """The cues between start and end, timed from start."""
+    return [Cue(max(c.start, start) - start, min(c.end, end) - start, c.text)
+            for c in cues if c.end > start and c.start < end]
+
+
 # ---- finding subtitles -------------------------------------------------------------------------
 
 

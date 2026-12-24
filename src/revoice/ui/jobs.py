@@ -22,7 +22,7 @@ from ..atomic import read_text, replace
 from ..events import STEPS
 from ..keys import home
 from ..languages import LANGUAGES, resolve
-from ..options import Options
+from ..options import Options, format_time
 from ..pipeline import default_jobs_root, job_id
 from ..script import Render, Script, Utterance
 
@@ -212,8 +212,13 @@ class JobManager:
         if status is None:
             status = "done" if "mix" in st.get("done", []) else \
                 "failed" if ui.get("status") == "failed" else "paused"
+        name, opts = Path(req["input"]).name, req["options"]
+        if opts.get("start") is not None or opts.get("length") is not None:
+            start, length = opts.get("start") or 0, opts.get("length")
+            name += f" ({format_time(start)}\N{EN DASH}" + \
+                (format_time(start + length) if length is not None else "end") + ")"
         source, target = st.get("media", {}).get("audio_lang"), req["options"]["target_lang"]
-        return {"id": job, "name": Path(req["input"]).name, "input": req["input"],
+        return {"id": job, "name": name, "input": req["input"],
                 "status": status, "overall": overall, "ahead": ahead,
                 "target": target, "target_name": LANGUAGES[target].name,
                 "source_name": LANGUAGES[source].name if source in LANGUAGES else None,
@@ -299,7 +304,7 @@ class JobManager:
         if opts.source_lang:
             opts.source_lang = resolve(opts.source_lang).code
         opts.validate()
-        job = job_id(source, target)
+        job = job_id(source, target, opts.start, opts.length)
         folder = default_jobs_root() / job
         if opts.output:
             own = _read_json(folder / "job.json").get("output")

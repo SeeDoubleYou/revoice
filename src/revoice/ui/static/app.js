@@ -67,9 +67,39 @@ function startScreen() {
         onclick: () => pickFile('subs', file && file.path, (f) => {
           subs = f.path;
           subsName.textContent = f.name;
+          paint();
         }),
       }, 'Choose .srt file'), subsName)),
     field('output', 'Save the new file as', output)));
+
+  // Only a part of the film: checked by the server, which knows how long the film is.
+  const time = (id, placeholder) => h('input', {
+    type: 'text', id, placeholder, spellcheck: false, autocomplete: 'off', onchange: () => checkPart(),
+  });
+  const startAt = time('start', '0:00');
+  const length = time('length', 'to the end');
+  const partError = h('p.small.bad', { role: 'alert' });
+  partError.hidden = true;
+  const partBox = h('details', h('summary', 'Dub only a part'), h('div.stack.tight', h('div.grid',
+    field('start', 'Start at', startAt), field('length', 'Length', length)),
+  h('p.muted.small', 'Write times like 1:02:30 or 2:00. The new file holds only this part.'), partError));
+  partBox.hidden = true;
+  const part = () => `&start=${q(startAt.value.trim())}&length=${q(length.value.trim())}`;
+  async function checkPart() {
+    if (!file) return;
+    const asked = part();
+    let error = '';
+    try {
+      const found = await get(`probe?path=${q(file.path)}&to=${to}${asked}`);
+      if (gone || asked !== part()) return;
+      file = found;
+      output.placeholder = file.output;
+    } catch (e) { error = e.message; }
+    if (asked !== part()) return;
+    partError.textContent = error;
+    partError.hidden = !error;
+    paint();
+  }
 
   function paintFile() {
     if (!file) {
@@ -125,16 +155,23 @@ function startScreen() {
         h('a', { href: 'https://ffmpeg.org/download.html', target: '_blank', rel: 'noopener' }, 'Get ffmpeg')]);
     }
     if (plan.missing.includes('voice')) needs.push('No voice engine is installed yet, so there is nothing to speak the new lines.');
+    // Without a translator the subtitles are the translation, so there must be some.
+    const stuck = file && plan.engines.translator === 'hints' && !file.hints && !subs;
+    if (stuck) {
+      needs.push(`ReVoice can't translate this film yet. Add a Claude API key in Settings, or choose ${
+        langName()} subtitles under Advanced options.`);
+    }
     const settings = h('a', { href: '#/settings' }, 'Set this up');
-    const notes = [...needs, ...plan.notes];
+    const notes = [...needs, ...plan.notes.filter((n) => !(stuck && n.startsWith('Subtitles are used')))];
     fill(setupBox, notes.length ? h('ul.notes', notes.map((n) => h('li', n)),
       h('li', settings)) : null);
     setupBox.hidden = !notes.length;
 
-    button.disabled = !file || needs.length > 0;
+    partBox.hidden = !file;
+    button.disabled = !file || needs.length > 0 || !partError.hidden;
     button.textContent = `Dub into ${langName()}`;
-    const time = file && plan.pace ? `About ${span(file.duration * plan.pace)} · ` : '';
-    under.textContent = `${time}You can close this page while it runs`;
+    const takes = file && plan.pace ? `About ${span(file.dubbed * plan.pace)} · ` : '';
+    under.textContent = `${takes}You can close this page while it runs`;
     paintFile();
   }
 
@@ -147,9 +184,14 @@ function startScreen() {
   }
 
   async function setFile(path, isNew = true) {
-    file = await get(`probe?path=${q(path)}&to=${to}`);
+    if (isNew) {
+      startAt.value = length.value = output.value = '';
+      subs = null;
+      subsName.textContent = 'Found automatically';
+      partError.hidden = true;
+    }
+    file = await get(`probe?path=${q(path)}&to=${to}${partError.hidden ? part() : ''}`);
     output.placeholder = file.output;
-    if (isNew) { output.value = ''; subs = null; subsName.textContent = 'Found automatically'; }
     paint();
   }
 
@@ -162,7 +204,7 @@ function startScreen() {
     const options = {
       quality: recall('quality') === 'premium' ? 'premium' : 'standard',
       source_lang: from.value, loudness: loudness.value, output: output.value.trim(),
-      subs: subs ? [subs] : [],
+      subs: subs ? [subs] : [], start: startAt.value.trim(), length: length.value.trim(),
     };
     try {
       const { id } = await post('jobs', { path: file.path, to, options, fresh });
@@ -229,7 +271,7 @@ function startScreen() {
   const el = h('div.stack.narrow',
     h('div', h('h1', 'Dub a video'), h('p.muted', 'Pick a file and a language. ReVoice keeps every '
       + 'actor’s own voice and writes a new file next to the original.')),
-    fileBox, h('div.stack.tight', h('label', { htmlFor: 'lang' }, 'Dub into'), langSelect),
+    fileBox, partBox, h('div.stack.tight', h('label', { htmlFor: 'lang' }, 'Dub into'), langSelect),
     qualityBox, setupBox, button, under, advanced);
   button.disabled = true;
   refresh();
