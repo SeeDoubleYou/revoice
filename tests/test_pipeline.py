@@ -290,6 +290,15 @@ class _Msg:
         self.stop_reason = "end_turn"
         self.content = [type("B", (), {"type": "text", "text": json.dumps(payload)})()]
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def get_final_message(self):
+        return self
+
 
 class _FakeClaude:
     def __init__(self):
@@ -297,7 +306,7 @@ class _FakeClaude:
         self.beta = type("Beta", (), {})()
         self.beta.messages = self
 
-    def create(self, **kw):
+    def stream(self, **kw):
         self.calls.append(kw)
         task = kw["messages"][0]["content"]
         schema = kw["output_config"]["format"]["schema"]
@@ -330,6 +339,42 @@ def test_claude_translator_request_shape(clip, monkeypatch):
     script = job.script()
     assert script.speakers["S1"].name == "Kevin"
     assert all(u.translation for u in script.speech())
+
+
+def test_claude_is_asked_through_the_real_sdk(clip, monkeypatch):
+    """The SDK itself refuses some requests before sending them, which a stand-in client hides."""
+    import anthropic
+    import httpx2
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    job = dub(clip, "en", source_lang="nl")
+    sent = []
+
+    def answer(request):
+        sent.append(json.loads(request.content))
+        usage = {"input_tokens": 1, "output_tokens": 1}
+        text = json.dumps({"candidates": ["Short."]})
+        events = [
+            {"type": "message_start", "message": {
+                "id": "m", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
+                "content": [], "stop_reason": None, "stop_sequence": None, "usage": usage}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+             "usage": usage},
+            {"type": "message_stop"}]
+        body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+        return httpx2.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+    tr = engines.ClaudeTranslator(job.ctx)
+    tr.client = anthropic.Anthropic(
+        api_key="test", http_client=httpx2.Client(transport=httpx2.MockTransport(answer)))
+    from revoice.engines.base import LineRequest
+    from revoice.script import Script
+    line = LineRequest(id="1", speaker="S1", source="Waar is iedereen?", seconds=1.0)
+    assert tr.shorten(Script(source_lang="nl", target_lang="en"), line, "Where is everybody?", 1.4) \
+        == ["Short."]
+    assert sent[0]["stream"] is True and sent[0]["fallbacks"] == "default"
 
 
 def test_elevenlabs_voice_flow(clip, monkeypatch, tmp_path):

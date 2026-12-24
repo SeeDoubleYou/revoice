@@ -154,7 +154,8 @@ class ClaudeTranslator(Translator):
         self._notes = ""
 
     def _ask(self, task: str, schema: dict, script) -> dict:
-        resp = self.client.beta.messages.create(
+        # Streamed: the SDK refuses a long answer in one piece, as it could time out.
+        with self.client.beta.messages.stream(
             model=self.model,
             max_tokens=32_000,
             betas=["server-side-fallback-2026-07-01"],
@@ -163,7 +164,8 @@ class ClaudeTranslator(Translator):
             output_config={"effort": self.effort,
                            "format": {"type": "json_schema", "schema": schema}},
             messages=[{"role": "user", "content": task}],
-        )
+        ) as stream:
+            resp = stream.get_final_message()
         if resp.stop_reason == "refusal":
             raise RuntimeError("Claude declined to translate this part of the script.")
         if resp.stop_reason == "max_tokens":
