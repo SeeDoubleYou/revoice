@@ -38,6 +38,7 @@ function startScreen() {
   let file = null;
   let to = recall('to') || 'nl';
   let gone = false;
+  let copying = false;       // a dropped film is on its way in
 
   const fileBox = h('div');
   const langSelect = h('select.big', {
@@ -56,20 +57,24 @@ function startScreen() {
       ['web', 'Loud, for web clips'], ['ebu', 'European broadcast (EBU R128)'],
       ['atsc', 'US broadcast (ATSC A/85)']].map(([v, t]) => h('option', { value: v }, t)));
   const output = h('input', { type: 'text', id: 'output', spellcheck: false });
-  let subs = null;
-  const subsName = h('span.muted.small.grow', 'Found automatically');
+  let subs = null;           // the picked .srt: path, name, language
+  const subsName = h('span.muted.small.grow', { id: 'subs' });
+  const setSubs = (found) => {
+    subs = found;
+    subsName.textContent = !subs ? 'Found automatically'
+      : `${subs.name} (${subs.language || 'language not recognised'})`;
+  };
+  setSubs(null);
+  const chooseSubs = () => pickFile('subs', subs ? subs.path : file ? file.path : recall('folder'), async (f) => {
+    try { setSubs(await get(`subtitles?path=${q(f.path)}`)); } catch (e) { toast(e.message); }
+    if (!gone) paint();
+  });
   const field = (id, label, control) => h('div.stack.tight', h('label', { htmlFor: id }, label), control);
   const advanced = h('details', h('summary', 'Advanced options (all optional)'), h('div.grid',
     field('from', 'Original language', from),
     field('loudness', 'Loudness', loudness),
     h('div.stack.tight', h('label', 'Extra subtitles as a translation hint'), h('div.row',
-      h('button', {
-        onclick: () => pickFile('subs', file && file.path, (f) => {
-          subs = f.path;
-          subsName.textContent = f.name;
-          paint();
-        }),
-      }, 'Choose .srt file'), subsName)),
+      h('button', { onclick: chooseSubs }, 'Choose .srt file'), subsName)),
     field('output', 'Save the new file as', output)));
 
   // Only a part of the film: checked by the server, which knows how long the film is.
@@ -102,6 +107,7 @@ function startScreen() {
   }
 
   function paintFile() {
+    if (copying) return;     // the progress bar is there
     if (!file) {
       fill(fileBox, h('div.drop.empty', h('b', 'Drop a video here'),
         h('button', { onclick: choose }, 'Choose a file')));
@@ -156,10 +162,15 @@ function startScreen() {
     }
     if (plan.missing.includes('voice')) needs.push('No voice engine is installed yet, so there is nothing to speak the new lines.');
     // Without a translator the subtitles are the translation, so there must be some.
-    const stuck = file && plan.engines.translator === 'hints' && !file.hints && !subs;
+    // A file whose language can't be told is taken at the person's word.
+    const usable = subs && (!subs.code || subs.code === to);
+    const stuck = file && plan.engines.translator === 'hints' && !file.hints && !usable;
     if (stuck) {
-      needs.push(`ReVoice can't translate this film yet. Add a Claude API key in Settings, or choose ${
-        langName()} subtitles under Advanced options.`);
+      const why = subs ? `${subs.name} is in ${subs.language}, so it still has to be translated into ${langName()}.`
+        : `This film still has to be translated into ${langName()}.`;
+      needs.push([`${why} Add a Claude API key in `, h('a', { href: '#/settings' }, 'Settings'),
+        `, or use subtitles that are already in ${langName()}: `,
+        h('button', { onclick: chooseSubs }, 'Choose .srt file')]);
     }
     const settings = h('a', { href: '#/settings' }, 'Set this up');
     const notes = [...needs, ...plan.notes.filter((n) => !(stuck && n.startsWith('Subtitles are used')))];
@@ -168,28 +179,35 @@ function startScreen() {
     setupBox.hidden = !notes.length;
 
     partBox.hidden = !file;
-    button.disabled = !file || needs.length > 0 || !partError.hidden;
+    button.disabled = !file || copying || needs.length > 0 || !partError.hidden;
     button.textContent = `Dub into ${langName()}`;
     const takes = file && plan.pace ? `About ${span(file.dubbed * plan.pace)} · ` : '';
-    under.textContent = `${takes}You can close this page while it runs`;
+    under.textContent = copying ? 'You can dub once the film is copied'
+      : !file ? 'Choose a video first'
+        : needs.length ? 'Not ready yet: see the note above the button'
+          : !partError.hidden ? 'Not ready yet: check the times under "Dub only a part"'
+            : `${takes}You can close this page while it runs`;
     paintFile();
   }
 
   async function refresh() {
     try {
       await loadSystem(to);
-      if (file) await setFile(file.path, false);
+      if (file) await setFile(file.path);
     } catch (e) { toast(e.message); }
     if (!gone) paint();
   }
 
-  async function setFile(path, isNew = true) {
-    if (isNew) {
-      startAt.value = length.value = output.value = '';
-      subs = null;
-      subsName.textContent = 'Found automatically';
-      partError.hidden = true;
-    }
+  /** Another film is coming: forget what belonged to the last one. Subtitles picked before there was
+   * a film, while this one is copied in, or with its name, are meant for it and stay. */
+  function newFilm(name) {
+    startAt.value = length.value = output.value = '';
+    partError.hidden = true;
+    if (file && subs && !subs.name.startsWith(name.replace(/\.[^.]*$/, ''))) setSubs(null);
+    file = null;
+  }
+
+  async function setFile(path) {
     file = await get(`probe?path=${q(path)}&to=${to}${partError.hidden ? part() : ''}`);
     output.placeholder = file.output;
     paint();
@@ -197,14 +215,15 @@ function startScreen() {
 
   const choose = () => pickFile('video', recall('folder'), async (f, folder) => {
     remember('folder', folder);
-    try { await setFile(f.path); } catch (e) { toast(e.message); }
+    newFilm(f.name);
+    try { await setFile(f.path); } catch (e) { toast(e.message); paint(); }
   });
 
   async function start(fresh) {
     const options = {
       quality: recall('quality') === 'premium' ? 'premium' : 'standard',
       source_lang: from.value, loudness: loudness.value, output: output.value.trim(),
-      subs: subs ? [subs] : [], start: startAt.value.trim(), length: length.value.trim(),
+      subs: subs ? [subs.path] : [], start: startAt.value.trim(), length: length.value.trim(),
     };
     try {
       const { id } = await post('jobs', { path: file.path, to, options, fresh });
@@ -233,14 +252,22 @@ function startScreen() {
     if (!e.dataTransfer.files.length) return;
     e.preventDefault();
     leave();
+    if (copying) return;
     const f = e.dataTransfer.files[0];
     try {
       let { path } = await post('locate', { name: f.name, size: f.size });
-      if (!path) path = await copyIn(f);
+      newFilm(f.name);
+      if (!path) {
+        copying = true;
+        const copy = copyIn(f);
+        paint();
+        try { path = await copy; } finally { copying = false; }
+      }
       if (path && !gone) await setFile(path);
+      else if (!gone) paint();
     } catch (err) {
       toast(err.message);
-      paintFile();
+      if (!gone) paint();
     }
   };
   function copyIn(f) {
@@ -259,7 +286,7 @@ function startScreen() {
         else reject(new Error(data.error || 'Copying failed.'));
       };
       x.onerror = () => reject(new Error('Copying failed. Use Choose a file instead.'));
-      x.onabort = () => { resolve(null); paintFile(); };
+      x.onabort = () => resolve(null);
       x.open('POST', `/api/upload?name=${q(f.name)}`);
       x.send(f);
     });
@@ -754,11 +781,14 @@ function settingsScreen() {
             s.setup.error ? h('p.bad', `Installing failed: ${s.setup.error}`) : null,
             h('div', h('button.primary', { onclick: act(async () => { await post('setup/voice'); }) }, 'Install the voice engine'))]);
   }
+  const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
   const where = {
     ANTHROPIC_API_KEY: ['Translates the lines so they fit the timing. ', 'https://platform.claude.com/settings/keys'],
-    HF_TOKEN: ['Free. Gives every character their own voice; accept the terms of pyannote community-1 first. ', 'https://huggingface.co/pyannote/speaker-diarization-community-1'],
+    HF_TOKEN: [['Free. Gives every character their own voice. First ',
+      link('https://huggingface.co/pyannote/speaker-diarization-community-1', 'accept the terms of pyannote community-1'),
+      ', then make a token of the type Read. '], 'https://huggingface.co/settings/tokens'],
     ELEVENLABS_API_KEY: ['Paid. Voices and speech recognition for Premium. ', 'https://elevenlabs.io/app/settings/api-keys'],
-    AUDIOSHAKE_API_KEY: ['Paid. Cleaner split of voices, music and effects for Premium. ', 'https://www.audioshake.ai'],
+    AUDIOSHAKE_API_KEY: ['Paid. Cleaner split of voices, music and effects for Premium. ', 'https://www.audioshake.ai', 'Go to AudioShake'],
   };
   function paintKeys(s) {
     fill(keysBox, h('div', h('h2', 'Services'), h('p.muted.small', 'Keys are stored on this computer only, readable by you alone.')),
@@ -777,7 +807,7 @@ function settingsScreen() {
           toast(v ? 'Saved.' : 'Removed.');
         });
         return h('div.stack.tight', h('label', { htmlFor: k.name }, k.label, k.set ? h('span.good', '  ✓') : null),
-          h('div.muted.small', where[k.name][0], h('a', { href: where[k.name][1], target: '_blank', rel: 'noopener' }, 'Get a key')),
+          h('div.muted.small', where[k.name][0], link(where[k.name][1], where[k.name][2] || 'Get a key')),
           h('div.row', h('div.grow', input), h('button', { onclick: save() }, 'Save'),
             k.source === 'app' ? h('button.plain', { onclick: save('') }, 'Remove') : null),
           k.source === 'environment' ? h('div.muted.small', `Set outside ReVoice, as ${k.name}.`) : null);

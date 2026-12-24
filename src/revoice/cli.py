@@ -38,7 +38,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--from", dest="source", help="spoken language of the original "
                                                   "(default: detect)")
     p.add_argument("--subs", action="append", default=[], metavar="SRT",
-                   help="subtitle file to use as a translation hint (name it Movie.nl.srt)")
+                   help="subtitle file to use as a translation hint")
     p.add_argument("--start", metavar="TIME", help="dub only a part: where it starts, "
                                                    "e.g. 1:02:30 or 90 (seconds)")
     p.add_argument("--length", metavar="TIME", help="how long that part is, e.g. 2:00 "

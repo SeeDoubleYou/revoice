@@ -25,7 +25,7 @@ from .. import __version__, engines, keys, media
 from ..languages import LANGUAGES, from_container_tag, resolve
 from ..options import LOUDNESS_PRESETS, Options
 from ..pipeline import check_part, output_path
-from ..subtitles import find_subtitles
+from ..subtitles import find_subtitles, read_srt, subtitle_language
 from . import files, preview
 from .jobs import JobManager, UserError, uploads_root
 
@@ -146,6 +146,19 @@ def probe(path: str, target: str, start: str = "", length: str = "") -> dict:
             "channels": audio.channels, "subtitles": [LANGUAGES[c].name for c in sorted(found)],
             "hints": target in found, "video": info.has_video,
             "output": str(output_path(p, opts, info.duration))}
+
+
+def about_subtitles(path: str) -> dict:
+    """What a picked subtitle file is, so the page can say whether it helps."""
+    p = Path(path).expanduser().resolve()
+    if not p.is_file():
+        raise UserError("This file was not found.", 404)
+    lines = len(read_srt(p))
+    if not lines:
+        raise UserError(f"{p.name} has no subtitle lines in it.")
+    code = subtitle_language(p)
+    return {"path": str(p), "name": p.name, "lines": lines, "code": code,
+            "language": LANGUAGES[code].name if code else None}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -313,6 +326,9 @@ class Handler(BaseHTTPRequestHandler):
         self._json(probe(self.query.get("path", ""), resolve(self.query.get("to", "nl")).code,
                          self.query.get("start", ""), self.query.get("length", "")))
 
+    def subtitles(self) -> None:
+        self._json(about_subtitles(self.query.get("path", "")))
+
     def locate(self) -> None:
         b = self._body()
         recent = [Path(j["input"]).parent for j in self.app.jobs.list()[:20]]
@@ -440,6 +456,7 @@ ROUTES = [
     ("GET", r"/api/system", Handler.system),
     ("GET", r"/api/files", Handler.browse),
     ("GET", r"/api/probe", Handler.probe),
+    ("GET", r"/api/subtitles", Handler.subtitles),
     ("POST", r"/api/locate", Handler.locate),
     ("POST", r"/api/upload", Handler.upload),
     ("POST", r"/api/keys", Handler.save_key),

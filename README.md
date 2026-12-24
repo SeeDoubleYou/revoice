@@ -72,7 +72,8 @@ revoice setup chatterbox        # Dutch voice engine, in its own environment
 ```
 
 pyannote's model is gated: accept its terms at
-<https://huggingface.co/pyannote/speaker-diarization-community-1> and set `HF_TOKEN`. Without it,
+<https://huggingface.co/pyannote/speaker-diarization-community-1> and set `HF_TOKEN` to a Read
+token from <https://huggingface.co/settings/tokens>. Without it,
 everyone in the film gets one voice.
 
 **Without a GPU (premium engines only):**
@@ -97,7 +98,7 @@ revoice FILE [FILE or FOLDER ...] [--to nl] [options]
 
   --to LANG             language to dub into: nl, Dutch, Nederlands ... (default nl)
   --from LANG           spoken language of the original (default: detect)
-  --subs FILE.srt       extra subtitles as translation hints (name them Movie.nl.srt)
+  --subs FILE.srt       extra subtitles as translation hints
   --start 1:02:30       dub only a part: where it starts (1:02:30, 2:00 or seconds) ...
   --length 2:00         ... and how long it is (default: to the end)
   --quality premium     use paid APIs where keys are set
@@ -121,7 +122,8 @@ Without Claude or a local model, the subtitles in the new language are the trans
 needs those and says so before it starts.
 
 Subtitles are found automatically: text subtitle tracks inside the file, and `Movie.*.srt` files
-next to it (`Movie.nl.srt`, `Movie.Dutch.srt`, `Movie.en.sdh.srt`).
+next to it (`Movie.nl.srt`, `Movie.Dutch.srt`, `Movie.en.sdh.srt`). A file you pick yourself (or give
+with `--subs`) may have any name: ReVoice recognises its language from the lines.
 
 Dutch and English are tuned; other languages work where the engines cover them.
 

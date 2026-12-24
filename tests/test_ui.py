@@ -184,6 +184,22 @@ def test_part_of_a_film(client, clip):
     assert client.raw("GET", f"/api/jobs/{job}/clip/0/dub.mp4")[0].status == 200
 
 
+def test_picked_subtitles_are_recognised(client, tmp_path):
+    def about(name, text, status=200):
+        p = tmp_path / name
+        p.write_text(text, encoding="utf-8")
+        return client("GET", f"subtitles?path={quote(str(p))}", status=status)
+
+    cue = "1\n00:00:01,000 --> 00:00:03,000\n{}\n"
+    d = about("Movie.srt", cue.format("Where did you put the suitcases? I think they are in the hall."))
+    assert d["code"] == "en" and d["language"] == "English" and d["lines"] == 1
+    d = about("It.2017.srt", cue.format("Waar heb je de koffers gelaten? Ik denk dat ze op het bed zijn."))
+    assert d["code"] == "nl"
+    assert about("Movie.de.srt", cue.format("Kevin!"))["code"] == "de"      # too little text: its name
+    assert about("Movie.srt", cue.format("Kevin!"))["code"] is None
+    assert "no subtitle lines" in about("empty.srt", "", status=400)["error"]
+
+
 def test_problems_are_reported(client, clip):
     assert "not found" in client("POST", "jobs", {"path": "/nope.mkv"}, status=400)["error"]
     e = client("POST", "jobs", {"path": str(clip), "to": "en",

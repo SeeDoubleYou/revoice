@@ -24,7 +24,7 @@ from .events import Event, Listener, Progress
 from .languages import LANGUAGES, from_container_tag, resolve
 from .options import LOUDNESS_PRESETS, Options, format_time
 from .script import Render, Script, Utterance, Word
-from .subtitles import Cue, cut_cues, find_subtitles, overlapping_text, read_srt, write_srt
+from .subtitles import Cue, cut_cues, find_subtitles, overlapping_text, read_srt, subtitle_language, write_srt
 
 SR = media.SR
 STAGES = ["prepare", "separate", "transcribe", "translate", "voice", "mix"]
@@ -277,7 +277,7 @@ class Job:
                               ignore=self.state.get("sidecar"))
         for extra in self.options.subs:
             p = Path(extra)
-            lang = _lang_of_sub(p) or self.options.target_lang
+            lang = subtitle_language(p) or self.options.target_lang
             subs[lang] = p
         if self.options.is_part:
             start = self.options.start or 0.0
@@ -751,15 +751,6 @@ def _smooth_mask(mask: np.ndarray, ramp: int) -> np.ndarray:
         return mask
     kernel = np.ones(ramp, np.float32) / ramp
     return np.clip(np.convolve(mask, kernel, mode="same"), 0, 1).astype(np.float32)
-
-
-def _lang_of_sub(p: Path) -> str | None:
-    for part in reversed(p.stem.split(".")):
-        try:
-            return resolve(part).code
-        except ValueError:
-            continue
-    return None
 
 
 def _pick_source_sub(subs: dict[str, Path], options: Options) -> Path | None:
