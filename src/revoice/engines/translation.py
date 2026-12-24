@@ -49,6 +49,8 @@ addresses them by name, or they introduce themselves); omit speakers you are not
 CHUNK_TASK = """Translate these lines into {target}. For each line give 3 candidates: the most \
 natural translation that fits the budget, a shorter one, and a still shorter one that keeps the \
 essential meaning. All three must be complete, speakable lines.
+Also give the delivery: two to five plain English words for how the actor plays the line in this \
+scene, about the voice only, e.g. "annoyed, in a hurry" or "whispering, scared".
 
 {lines}"""
 
@@ -94,8 +96,9 @@ _CANDIDATES_SCHEMA = {
                 "properties": {
                     "id": {"type": "string"},
                     "candidates": {"type": "array", "items": {"type": "string"}},
+                    "delivery": {"type": "string"},
                 },
-                "required": ["id", "candidates"],
+                "required": ["id", "candidates", "delivery"],
                 "additionalProperties": False,
             },
         }
@@ -129,6 +132,13 @@ _SHORTER_SCHEMA = {
 }
 
 CHUNK = 40
+
+
+def _set_delivery(script, item: dict) -> None:
+    note = re.sub(r"[^\w ,'-]", "", str(item.get("delivery") or "")).strip()[:80]
+    for u in script.utterances:
+        if u.id == str(item.get("id")):
+            u.delivery = note
 
 
 class ClaudeTranslator(Translator):
@@ -211,6 +221,7 @@ class ClaudeTranslator(Translator):
                 cands = [c.strip() for c in item.get("candidates", []) if c.strip()]
                 if cands:
                     out[str(item["id"])] = cands
+                    _set_delivery(script, item)
             self.ctx.progress.emit("translate", min(1.0, (i + len(chunk)) / len(lines)))
         missing = [ln for ln in lines if ln.id not in out]
         if missing and len(missing) < len(lines):
@@ -289,6 +300,7 @@ class OllamaTranslator(Translator):
                 if str(item.get("id")) in by_id:
                     out[str(item["id"])] = [c.strip() for c in item.get("candidates", [])
                                             if c.strip()]
+                    _set_delivery(script, item)
             self.ctx.progress.emit("translate", min(1.0, (i + len(chunk)) / len(lines)))
         return out
 

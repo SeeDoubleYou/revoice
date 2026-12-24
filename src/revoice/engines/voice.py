@@ -139,7 +139,7 @@ class ElevenLabsVoice(VoiceEngine):
     tier = "premium"
     description = "ElevenLabs voice cloning (paid, needs ELEVENLABS_API_KEY)"
     base = "https://api.elevenlabs.io/v1"
-    model_id = env("REVOICE_ELEVENLABS_MODEL") or "eleven_multilingual_v2"
+    model_id = env("REVOICE_ELEVENLABS_MODEL") or "eleven_v4"
     languages = {"en", "ja", "zh", "de", "hi", "fr", "ko", "pt", "it", "es", "id", "nl", "tr",
                  "fil", "pl", "sv", "bg", "ro", "ar", "cs", "el", "fi", "hr", "ms", "sk", "da",
                  "ta", "uk", "ru", "hu", "no", "vi"}
@@ -174,11 +174,17 @@ class ElevenLabsVoice(VoiceEngine):
         voice_id = speaker.engine_voice_ids[self.name]
         ref = self.ctx.job_dir / speaker.voice_ref if speaker.voice_ref else None
         a = expressiveness(utterance, emotion_ref, ref)
+        # Older models carry the accent of the reference's language along, and read notes aloud.
+        directed = self.model_id.startswith(("eleven_v3", "eleven_v4"))
+        note = ", ".join(n for n in (utterance.delivery, {"calmer": "calmer", "stronger": "intense"}
+                                     .get(utterance.emotion)) if n)
         body = {
-            "text": text, "model_id": self.model_id,
+            "text": f"[{note}] {text}" if directed and note else text, "model_id": self.model_id,
             "voice_settings": {"stability": round(0.55 - 0.3 * a, 2), "similarity_boost": 0.8,
                                "style": round(0.15 + 0.4 * a, 2), "use_speaker_boost": True},
         }
+        if directed:        # no style setting: the note says how to play it
+            body["voice_settings"] = {"stability": 0.5, "similarity_boost": 0.75}
         if self.model_id not in ("eleven_multilingual_v2",):
             body["language_code"] = self.ctx.options.target_lang
         mp3 = request("POST", f"{self.base}/text-to-speech/{voice_id}"

@@ -538,6 +538,8 @@ class Job:
         for part in (text, u.speaker, spk.voice_ref if spk else "", eng.cache_tag(),
                      f"{u.start:.3f}-{u.end:.3f}", self.options.target_lang):
             h.update(str(part).encode() + b"\0")
+        if u.delivery:
+            h.update(f"delivery {u.delivery}".encode())
         if u.emotion != "original" or u.take:       # only set in review; keeps older keys valid
             h.update(f"{u.emotion}|{u.take}".encode())
         return h.hexdigest()[:16]

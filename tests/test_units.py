@@ -147,3 +147,22 @@ def test_a_take_is_cut_after_its_words():
     early = np.concatenate([say(0.3), say(0.2, 1e-4), say(0.8), noise])
     assert abs(len(dsp.cut_after_words(early, sr, 0.0, text)) / sr - 1.3) < 0.1
     assert len(dsp.cut_after_words(words, sr, 0.9, text)) == len(words)  # nothing to cut
+
+
+def test_the_playing_note_reaches_elevenlabs_but_is_never_read_by_older_models(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from revoice.engines import voice
+    sent = []
+    monkeypatch.setattr(voice, "request", lambda *a, **kw: sent.append(kw["json_body"]) or b"mp3")
+    monkeypatch.setattr(voice.media, "load_audio", lambda *a, **kw: np.zeros((48_000, 1), np.float32))
+    monkeypatch.setattr(voice.media, "save_audio", lambda *a, **kw: None)
+    monkeypatch.setattr(voice, "arousal", lambda *a: 0.5)
+    ctx = SimpleNamespace(options=SimpleNamespace(target_lang="nl"), job_dir=tmp_path)
+    speaker = SimpleNamespace(engine_voice_ids={"elevenlabs": "v"}, voice_ref=None)
+    line = Utterance("1", 0, 1, "s", "Out!", delivery="angry, loud")
+    for model in ("eleven_v4", "eleven_multilingual_v2"):
+        eng = voice.ElevenLabsVoice(ctx)
+        eng.model_id = model
+        eng.synthesize("Eruit!", speaker, line, None, tmp_path / "a.wav")
+    assert [b["text"] for b in sent] == ["[angry, loud] Eruit!", "Eruit!"]

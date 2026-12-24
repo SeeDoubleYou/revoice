@@ -50,6 +50,7 @@ class Utterance:
     render: Render | None = None
     flags: list[str] = field(default_factory=list)   # reasons a human may want to listen
     locked: bool = False                       # set by review: never re-translate this line
+    delivery: str = ""                         # how to play it, e.g. "annoyed, in a hurry"
     emotion: str = "original"                  # original | calmer | stronger, set by review
     take: int = 0                              # raised by review to record the same words again
 

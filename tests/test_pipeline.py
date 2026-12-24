@@ -391,8 +391,12 @@ def test_elevenlabs_voice_flow(clip, monkeypatch, tmp_path):
         calls.append((method, url))
         return {"voice_id": "v123"}
 
+    bodies = []
+
     def fake_request(method, url, **kw):
         calls.append((method, url))
+        if method == "POST":
+            bodies.append(kw["json_body"])
         return mp3.read_bytes() if method == "POST" else b""
 
     monkeypatch.setattr(voice_mod, "request_json", fake_request_json)
@@ -402,6 +406,8 @@ def test_elevenlabs_voice_flow(clip, monkeypatch, tmp_path):
     assert res.dubbed == 2
     assert ("POST", "https://api.elevenlabs.io/v1/voices/add") in calls
     assert sum(1 for m, u in calls if "/text-to-speech/v123" in u) == 2
+    assert all(b["model_id"] == "eleven_v4" and "style" not in b["voice_settings"]
+               and b["language_code"] == "en" for b in bodies)
     assert ("DELETE", "https://api.elevenlabs.io/v1/voices/v123") in calls
 
 
