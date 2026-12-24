@@ -115,16 +115,21 @@ class Live:
         self.fractions: dict[str, float] = {}
         self.times: dict[str, list[float]] = {}
         self.warnings: list[str] = []
+        self.warned_in: dict[str, str] = {}     # warning -> the step it came from
         self.lines: list[dict] = []     # newest finished lines, to listen to while it works
 
     def on_event(self, ev: dict) -> None:
         step = ev["step"]
         self.step = step
+        if step not in self.fractions and not ev["message"].startswith("already done"):
+            # The step runs again: what went wrong in it last time no longer holds.
+            self.warnings = [w for w in self.warnings if self.warned_in.get(w) != step]
         self.overall = ev["overall"]
         self.eta, self.eta_at = ev["eta"], time.time()
         self.fractions[step] = ev["fraction"]
         self.times.setdefault(step, [time.time(), 0.0])[1] = time.time()
         if ev["kind"] == "warning":
+            self.warned_in[ev["message"]] = step
             if ev["message"] not in self.warnings:
                 self.warnings.append(ev["message"])
         elif ev["message"] and ev["kind"] != "done":
@@ -342,6 +347,7 @@ class JobManager:
         live = Live(spec)
         if spec["redo"] != "prepare":       # continuing: what was noted earlier still holds
             live.warnings = list(ui.get("warnings", []))
+            live.warned_in = dict(ui.get("warned_in", {}))
         self.queue.append(live)
         self._next()
 
@@ -386,6 +392,8 @@ class JobManager:
                     ui["error"] = outcome.get("message")
                     ui["needs_setup"] = outcome.get("setup", False)
                     ui["warnings"] = live.warnings
+                    ui["warned_in"] = {w: live.warned_in[w] for w in live.warnings
+                                       if w in live.warned_in}
                     if outcome["kind"] == "result":
                         ui["edited"] = False
                     _write_json(folder / "ui.json", ui)

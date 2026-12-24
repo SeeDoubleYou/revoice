@@ -184,6 +184,24 @@ def test_part_of_a_film(client, clip):
     assert client.raw("GET", f"/api/jobs/{job}/clip/0/dub.mp4")[0].status == 200
 
 
+def test_a_step_that_runs_again_drops_its_old_warnings():
+    from revoice.ui.jobs import Live
+    live = Live({"id": "x"})
+
+    def event(step, message, kind="progress"):
+        live.on_event({"step": step, "message": message, "kind": kind, "overall": 0, "eta": None,
+                       "fraction": 0.5, "data": {}})
+
+    live.warnings = ["one voice", "no answer"]
+    live.warned_in = {"one voice": "transcribe", "no answer": "translate"}
+    event("transcribe", "already done (resumed)")
+    event("translate", "using claude")
+    assert live.warnings == ["one voice"]
+    event("translate", "cut off", "warning")
+    event("translate", "half way")
+    assert live.warnings == ["one voice", "cut off"]
+
+
 def test_picked_subtitles_are_recognised(client, tmp_path):
     def about(name, text, status=200):
         p = tmp_path / name
