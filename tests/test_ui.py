@@ -341,3 +341,32 @@ def test_the_picked_services_do_the_work(client, clip):
     job = _dub(client, clip, options={k: s["default"] for k, s in steps.items()})
     client.wait(job, "done")
     assert client.app.jobs.state(job)["engines"]["voice"] == "placeholder"
+
+
+def test_a_dub_without_credits_is_paused_and_says_where_to_add_them(client, clip, monkeypatch):
+    from revoice.ui import jobs as jobs_mod
+    real = jobs_mod.Worker
+
+    class Empty:
+        def __init__(self, folder, spec):
+            self.proc = self
+            self.said = [{"kind": "paused", "message": "ElevenLabs has no credits left.",
+                          "credits": {"service": "ElevenLabs", "url": "https://elevenlabs.io/x"}}]
+
+        def read(self):
+            return self.said.pop() if self.said else None
+
+        def wait(self):
+            pass
+
+        def send(self, msg):
+            pass
+
+    monkeypatch.setattr(jobs_mod, "Worker", Empty)
+    job = _dub(client, clip)
+    d = client.wait(job, "paused")
+    assert d["credits"]["service"] == "ElevenLabs" and "no credits" in d["error"]
+    monkeypatch.setattr(jobs_mod, "Worker", real)
+    client("POST", f"jobs/{job}/resume", {})
+    d = client.wait(job, "done")
+    assert d["credits"] is None and d["error"] is None

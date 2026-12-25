@@ -10,7 +10,7 @@ import numpy as np
 
 from .. import dsp, media
 from ..languages import LANGUAGES
-from .base import VoiceEngine, env
+from .base import OutOfCredits, VoiceEngine, env
 from .rest import request, request_json
 
 
@@ -387,6 +387,8 @@ class DialogueVoice(WorkerVoice):
                 usable.sort(key=lambda v: (kind == "child" and v.get("age") != "young",
                                            v.get("use_case") != "conversational"))
                 found = [v["voice_id"] for v in usable]
+            except OutOfCredits:
+                raise
             except Exception:       # the key may not be allowed to look; the known voices still work
                 pass
             known = self.CAST.get(lang, {}).get(kind, [])
@@ -484,8 +486,16 @@ class DialogueVoice(WorkerVoice):
         todo.append(scene)
         for n, part in enumerate(todo):
             self.ctx.progress.emit("voice", 0.02, f"playing scene {n + 1} of {len(todo)}")
-            if any(not self._path(u, u.translation).exists() for u in part):
-                self._perform([(u, u.translation) for u in part])
+            new = [i for i, u in enumerate(part) if not self._path(u, u.translation).exists()]
+            if not new:
+                continue
+            # After a pause most of a scene may be there: play from the first to the last line that
+            # is missing. A few loose ones are played later, each between its neighbours.
+            if len(new) < len(part) and len(new) <= 3:
+                continue
+            first = new[0]
+            self._perform([(u, u.translation) for u in part[first:new[-1] + 1]],
+                          only={i - first for i in new})
         by_speaker: dict[str, list] = {}
         for u in lines:
             if self._path(u, u.translation).exists() and u.speaker in self._refs:

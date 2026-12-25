@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .base import (Context, Diarizer, Engine, EngineUnavailable, LineRequest, Segment,
+from .base import (Context, Diarizer, Engine, EngineUnavailable, LineRequest, OutOfCredits, Segment,
                    Separator, Stems, Transcriber, Transcript, Translator, VoiceEngine)
 from .separation import AudioShakeSeparator, DemucsSeparator, NoSeparation
 from .transcription import (ElevenLabsScribe, FasterWhisper, FromTranscript, PyannoteDiarizer,
@@ -88,6 +88,7 @@ def status(lang: str | None = None) -> list[tuple[str, str, str, str | None]]:
     return rows
 
 
-__all__ = ["Context", "Diarizer", "Engine", "EngineUnavailable", "LineRequest", "Segment",
+__all__ = ["Context", "Diarizer", "Engine", "EngineUnavailable", "LineRequest", "OutOfCredits",
+           "Segment",
            "Separator", "Stems", "Transcriber", "Transcript", "Translator", "VoiceEngine",
            "TakeListener", "STAGES", "PREFERENCE", "choose", "get", "status"]

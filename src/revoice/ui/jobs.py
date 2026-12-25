@@ -229,7 +229,8 @@ class JobManager:
                 "target": target, "target_name": LANGUAGES[target].name,
                 "source_name": LANGUAGES[source].name if source in LANGUAGES else None,
                 "engines": st.get("engines", {}),
-                "error": ui.get("error") if status == "failed" else None,
+                "error": ui.get("error") if status in ("failed", "paused") else None,
+                "credits": ui.get("credits") if status == "paused" else None,
                 "needs_setup": bool(ui.get("needs_setup")) and status == "failed",
                 "output": st.get("output") if status == "done" else None,
                 "seconds": st.get("seconds"), "duration": st.get("media", {}).get("duration"),
@@ -369,7 +370,7 @@ class JobManager:
         folder = default_jobs_root() / spec["id"]
         ui = _read_json(folder / "ui.json")
         ui.update(input=spec["input"], options=spec["options"], status="queued", error=None,
-                  needs_setup=False)
+                  needs_setup=False, credits=None)
         _write_json(folder / "ui.json", ui)
         live = Live(spec)
         if spec["redo"] != "prepare":       # continuing: what was noted earlier still holds
@@ -418,6 +419,7 @@ class JobManager:
                     ui["status"] = {"result": "done"}.get(outcome["kind"], outcome["kind"])
                     ui["error"] = outcome.get("message")
                     ui["needs_setup"] = outcome.get("setup", False)
+                    ui["credits"] = outcome.get("credits")
                     ui["warnings"] = live.warnings
                     ui["warned_in"] = {w: live.warned_in[w] for w in live.warnings
                                        if w in live.warned_in}

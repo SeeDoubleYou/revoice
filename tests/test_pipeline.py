@@ -547,7 +547,7 @@ def test_long_films_are_played_scene_by_scene(clip, monkeypatch):
         t += 30.0 if i % 25 == 0 else 2.0
         lines.append(Utterance(str(i), t, t + 1.5, f"S{i % 3}", "", translation="x" * 60))
     scenes = []
-    monkeypatch.setattr(voice, "_perform", lambda pairs: scenes.append([u.id for u, _ in pairs]))
+    monkeypatch.setattr(voice, "_perform", lambda pairs, only: scenes.append([u.id for u, _ in pairs]))
     voice.perform(lines)
     assert [i for s in scenes for i in s] == [u.id for u in lines]
     assert all(60 * len(s) <= voice.LETTERS for s in scenes)
@@ -681,3 +681,220 @@ def test_locked_lines_keep_the_reviewers_words(clip):
     line, _ = job.rerender_line(u.id)
     job.close_review()
     assert line.translation == u.translation and any(f.startswith("rushed") for f in line.flags)
+
+
+# ---- a service without credits -----------------------------------------------------------------
+
+
+def _answers(monkeypatch, answer):
+    """Stand in for the internet: `answer(method, url, body)` gives a status and a body."""
+    import io
+    import urllib.error
+    import urllib.request
+
+    class Reply(io.BytesIO):
+        status = 200
+
+    def urlopen(req, timeout=None):
+        status, body = answer(req.get_method(), req.full_url, req.data)
+        body = body if isinstance(body, bytes) else json.dumps(body).encode()
+        if status >= 400:
+            raise urllib.error.HTTPError(req.full_url, status, "", {}, io.BytesIO(body))
+        return Reply(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+
+@pytest.mark.parametrize("status, body, empty", [
+    (402, {"detail": {"code": "insufficient_credits", "type": "payment_required"}}, True),
+    (401, {"detail": {"status": "quota_exceeded", "message": "This request exceeds your quota."}}, True),
+    (400, {"error": "Insufficient credits"}, True),
+    (429, {"error": "Not enough credits"}, True),
+    (401, {"detail": {"status": "invalid_api_key", "message": "Invalid API key"}}, False),
+    (400, {"detail": {"message": "The text is too long"}}, False)])
+def test_no_credits_is_told_from_other_errors(monkeypatch, status, body, empty):
+    from revoice.engines.rest import HTTPError, request
+    _answers(monkeypatch, lambda *a: (status, body))
+    with pytest.raises(engines.OutOfCredits if empty else HTTPError) as e:
+        request("POST", "https://api.elevenlabs.io/v1/x", json_body={})
+    assert not empty or (e.value.service == "ElevenLabs" and "elevenlabs.io" in e.value.url)
+
+
+def _wav(tmp_path, seconds=2.0):
+    import numpy as np
+    from revoice.media import save_audio
+    x = 0.1 * np.sin(np.arange(int(seconds * 48_000)) / 20)
+    return save_audio(tmp_path / "sound.wav", np.stack([x, x], axis=1).astype(np.float32))
+
+
+def test_audioshake_waits_for_credits_and_never_pays_twice(clip, monkeypatch, tmp_path):
+    sound, started, credits, stop = _wav(tmp_path), [], [False], [False]
+
+    def answer(method, url, body):
+        if method == "POST" and url.endswith("/assets"):
+            return 200, {"id": "a1"}
+        if method == "POST":
+            if not credits[0]:
+                return 402, {"error": "Insufficient credits"}
+            started.append(url)
+            return 200, {"id": "t1"}
+        if "/tasks/" in url:
+            if stop[0]:
+                raise KeyboardInterrupt
+            return 200, {"targets": [{"model": m, "status": "completed", "output": [
+                {"link": "https://files.example/x.wav"}]} for m in ("dialogue", "music_fx")]}
+        return 200, sound.read_bytes()
+
+    _answers(monkeypatch, answer)
+    monkeypatch.setenv("AUDIOSHAKE_API_KEY", "k")
+    job = dub(clip, "en", source_lang="nl")
+    sep = engines.AudioShakeSeparator(job.ctx)
+    (job.dir / "stems").mkdir(exist_ok=True)
+    with pytest.raises(engines.OutOfCredits, match="AudioShake"):
+        sep.separate(sound, job.dir / "stems")
+    credits[0] = stop[0] = True
+    with pytest.raises(KeyboardInterrupt):      # paused while the task runs
+        sep.separate(sound, job.dir / "stems")
+    stop[0] = False
+    assert sep.separate(sound, job.dir / "stems").dialogue.exists()
+    assert len(started) == 1
+    assert not (job.dir / "stems" / "audioshake.json").exists()
+
+
+def test_scribe_waits_for_credits_and_its_answer_is_kept(clip, monkeypatch, tmp_path):
+    sound, asked, credits = _wav(tmp_path), [], [False]
+
+    def answer(method, url, body):
+        if not credits[0]:
+            return 401, {"detail": {"status": "quota_exceeded", "message": "exceeds your quota"}}
+        asked.append(url)
+        return 200, {"language_code": "nl", "words": [
+            {"type": "word", "text": "Hoi", "start": 0.1, "end": 0.5, "speaker_id": "speaker_0"}]}
+
+    _answers(monkeypatch, answer)
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "k")
+    scribe = engines.ElevenLabsScribe(dub(clip, "en", source_lang="nl").ctx)
+    with pytest.raises(engines.OutOfCredits):
+        scribe.transcribe(sound, "nl")
+    credits[0] = True
+    first, again = scribe.transcribe(sound, "nl"), scribe.transcribe(sound, "nl")
+    assert len(asked) == 1 and first.segments[0].text == again.segments[0].text == "Hoi"
+
+
+@pytest.mark.parametrize("status, error", [
+    (400, {"type": "invalid_request_error", "message": "Your credit balance is too low to access"}),
+    (400, {"type": "invalid_request_error",
+           "message": "You have reached your specified API usage limits. You will regain access on"}),
+    (402, {"type": "billing_error", "message": "There is a problem with your payment"}),
+    (429, {"type": "rate_limit_error", "message": "You have reached your API usage limits: x",
+           "details": {"error_code": "enforced_spend_limit_reached"}})])
+def test_claude_waits_for_credits_and_repeats_no_question(clip, monkeypatch, status, error):
+    """The credits run out at any question; what was answered before is not asked again."""
+    import anthropic
+    import httpx2
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    refuse = anthropic.Anthropic(api_key="test", max_retries=0, http_client=httpx2.Client(
+        transport=httpx2.MockTransport(lambda r: httpx2.Response(
+            status, json={"type": "error", "error": error}))))
+    whole = _FakeClaude()
+    tr = engines.ClaudeTranslator(dub(clip, "en", source_lang="nl").ctx)
+    tr.client = whole
+    _run(clip, {"translator": tr})
+    needed = len(whole.calls)
+    assert needed >= 3
+    for at in range(needed):
+        job = dub(clip, "en", source_lang="nl")
+        job.reset_from("prepare")
+        job = dub(clip, "en", source_lang="nl")
+        tr = engines.ClaudeTranslator(job.ctx)
+        fake = _FakeClaude()
+        real, left = tr._send, [at]
+
+        def send(*a, tr=tr, fake=fake, real=real, left=left):
+            tr.client = fake if left[0] else refuse
+            left[0] -= 1
+            return real(*a)
+
+        tr._send = send
+        with pytest.raises(engines.OutOfCredits, match="Claude"):
+            _run(clip, {"translator": tr})
+        tr = engines.ClaudeTranslator(job.ctx)
+        tr.client = fake
+        _, res = _run(clip, {"translator": tr})
+        assert res.dubbed == 2 and len(fake.calls) == needed
+        assert res.engines["translator"] == "claude"
+
+
+def test_dialogue_waits_for_credits_and_plays_no_scene_twice(clip, monkeypatch):
+    from revoice.script import Utterance
+    voice = engines.DialogueVoice(dub(clip, "en", source_lang="nl").ctx)
+    voice._cast = {"S1": "v1"}
+    lines = [Utterance(str(i), 2.0 * i, 2.0 * i + 1.5, "S1", "", translation="x" * 60)
+             for i in range(60)]
+    asked, credits = [], [1]
+
+    def perform(pairs, only=None):
+        if not credits[0]:
+            raise engines.OutOfCredits("ElevenLabs")
+        credits[0] -= 1
+        asked.append([u.id for u, _ in pairs])
+        for i, (u, t) in enumerate(pairs):
+            if only is None or i in only:
+                voice._path(u, t).write_bytes(b"")
+
+    monkeypatch.setattr(voice, "_perform", perform)
+    with pytest.raises(engines.OutOfCredits):
+        voice.perform(lines)
+    lines[3].translation = "Shorter"        # and this one was still to be played on its own
+    credits[0] = 99
+    voice.perform(lines)
+    played = [i for scene in asked for i in scene]
+    assert len(played) == len(set(played)) and "3" in asked[0]
+    assert set(played) == {u.id for u in lines}
+
+
+def test_out_of_credits_while_recording_pauses_and_goes_on(clip):
+    """Whichever recording it happens at, the dub stops there and later finishes in the same voice."""
+    class Voice(engines.PlaceholderVoice):
+        left = 1
+
+        def synthesize(self, *a):
+            if not self.left:
+                raise engines.OutOfCredits("ElevenLabs")
+            type(self).left -= 1
+            return super().synthesize(*a)
+
+    job = dub(clip, "en", source_lang="nl")
+    with pytest.raises(engines.OutOfCredits):
+        _run(clip, {"voice": Voice(job.ctx)})
+    state = json.loads((job.dir / "job.json").read_text())
+    assert state["done"][-1] == "translate" and sum(bool(u.render) for u in job.script().speech()) == 1
+    Voice.left = 99
+    _, res = _run(clip, {"voice": Voice(job.ctx)})
+    assert res.dubbed == 2
+
+
+def test_shortening_without_credits_pauses_too(clip):
+    class Empty(FakeTranslator):
+        def translate(self, script, lines):
+            return {ln.id: ["far too many words for a line this short " * 4] for ln in lines}
+
+        def shorten(self, *a):
+            raise engines.OutOfCredits("Claude")
+
+    job = dub(clip, "en", source_lang="nl")
+    with pytest.raises(engines.OutOfCredits):
+        _run(clip, {"translator": Empty(job.ctx)})
+
+
+def test_a_dub_never_goes_on_with_a_lesser_service(clip, monkeypatch):
+    job = dub(clip, "en", source_lang="nl", quality="premium")
+    monkeypatch.setattr(engines.AudioShakeSeparator, "check",
+                        classmethod(lambda c, ctx=None: "set AUDIOSHAKE_API_KEY"))
+    monkeypatch.setattr(engines.DemucsSeparator, "check", classmethod(lambda c, ctx=None: None))
+    assert job._engine("separator", "separate").name == "demucs"    # nothing chosen before
+    job.state["engines"]["separator"] = "audioshake"
+    with pytest.raises(engines.EngineUnavailable, match="set AUDIOSHAKE_API_KEY"):
+        job._engine("separator", "separate")
+    job.reset_from("separate")          # someone chose to do this step over
+    assert job._engine("separator", "separate").name == "demucs"

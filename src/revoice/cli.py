@@ -178,6 +178,10 @@ def _dub_one(path: Path, args, target: str) -> int:
         printer.close()
         print("\nPaused. Run the same command to continue where it stopped.")
         return 130
+    except engines.OutOfCredits as e:
+        printer.close()
+        print(f"\nPaused. {e}\n{e.url}\nRun the same command to continue where it stopped.")
+        return 130
     except engines.EngineUnavailable as e:
         printer.close()
         print(f"\nrevoice: {e}\nRun `revoice doctor` to see what this computer can use.",

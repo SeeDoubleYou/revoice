@@ -28,5 +28,12 @@ def replace(src: str | os.PathLike, dst: str | os.PathLike) -> None:
     _retry(lambda: os.replace(src, dst))
 
 
+def write_text(path: str | os.PathLike, text: str) -> None:
+    """Write aside, then rename: a stopped dub never leaves half a file."""
+    aside = Path(f"{path}.part")
+    aside.write_text(text, encoding="utf-8")
+    replace(aside, path)
+
+
 def read_text(path: str | os.PathLike) -> str:
     return _retry(lambda: Path(path).read_text(encoding="utf-8"))

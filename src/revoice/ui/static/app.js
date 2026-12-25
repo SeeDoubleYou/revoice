@@ -485,10 +485,12 @@ function stoppedPart(job, restart) {
   return {
     el: h('div.stack.narrow',
       h('div', h('div.muted.small', `${job.name} → ${job.target_name}`),
-        h('h1', failed ? 'This dub ran into a problem' : 'Paused')),
-      failed ? h('p.panel.bad', job.error) : h('p.muted', 'Everything so far is saved. Continue whenever you like.'),
+        h('h1', failed ? 'This dub ran into a problem'
+          : job.credits ? `Paused: ${job.credits.service} has no credits left` : 'Paused')),
+      failed ? h('p.panel.bad', job.error) : job.credits ? h('p', job.error) : h('p.muted', 'Everything so far is saved. Continue whenever you like.'),
       failed && !job.needs_setup ? h('p.muted.small', 'Finished steps are kept, so trying again continues from here.') : null,
       h('div.row', job.needs_setup ? h('a.button.primary', { href: '#/settings' }, 'Open settings') : null,
+        job.credits?.url ? h('a.button', { href: job.credits.url, target: '_blank', rel: 'noopener' }, 'Add credits') : null,
         again, h('button.plain', { onclick: cancelDub(job) }, 'Cancel this dub'))),
   };
 }
@@ -747,7 +749,8 @@ function jobsScreen() {
   const list = h('div.stack.mid');
   const words = {
     running: (j) => `Dubbing, ${Math.floor((j.overall || 0) * 100)}%`, pausing: () => 'Pausing …',
-    queued: () => 'Waiting for its turn', paused: () => 'Paused', failed: () => 'Ran into a problem',
+    queued: () => 'Waiting for its turn', failed: () => 'Ran into a problem',
+    paused: (j) => (j.credits ? `Paused: ${j.credits.service} has no credits left` : 'Paused'),
     done: () => 'Done',
   };
   const tone = { done: '.good', failed: '.bad', paused: '.muted' };

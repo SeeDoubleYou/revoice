@@ -90,6 +90,9 @@ def main() -> int:
             _run(job, send, spec.get("redo"))
     except KeyboardInterrupt:
         send({"kind": "paused"})
+    except engines.OutOfCredits as e:
+        send({"kind": "paused", "message": str(e),
+              "credits": {"service": e.service, "url": e.url}})
     except engines.EngineUnavailable as e:
         send({"kind": "failed", "message": str(e), "setup": True})
         code = 1

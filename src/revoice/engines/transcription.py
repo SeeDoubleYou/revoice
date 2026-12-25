@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .. import media
+from ..atomic import write_text
 from ..subtitles import read_srt, strip_sdh
 from .base import Diarizer, Segment, Transcriber, Transcript, env, module_missing
 from .rest import request_json
@@ -106,13 +107,22 @@ class ElevenLabsScribe(Transcriber):
     def transcribe(self, dialogue: Path, language: str | None) -> Transcript:
         upload = self.ctx.path("tmp", "scribe.flac")
         media.save_audio(upload, media.load_audio(dialogue, channels=1, sr=24_000), sr=24_000)
-        self.ctx.progress.emit("transcribe", 0.1, "uploading to ElevenLabs Scribe")
-        data = request_json(
-            "POST", "https://api.elevenlabs.io/v1/speech-to-text",
-            headers={"xi-api-key": env("ELEVENLABS_API_KEY") or ""},
-            fields={"model_id": self.model_id, "language_code": language, "diarize": True,
-                    "timestamps_granularity": "word", "tag_audio_events": False},
-            files={"file": upload}, timeout=3600)
+        # The answer is kept: a dub that is stopped after it does not pay for it again.
+        import hashlib
+        import json
+        key = hashlib.sha1(f"{self.model_id}|{language}|".encode() + upload.read_bytes()).hexdigest()
+        kept = self.ctx.path("tmp", f"scribe-{key[:16]}.json")
+        if kept.exists():
+            data = json.loads(kept.read_text(encoding="utf-8"))
+        else:
+            self.ctx.progress.emit("transcribe", 0.1, "uploading to ElevenLabs Scribe")
+            data = request_json(
+                "POST", "https://api.elevenlabs.io/v1/speech-to-text",
+                headers={"xi-api-key": env("ELEVENLABS_API_KEY") or ""},
+                fields={"model_id": self.model_id, "language_code": language, "diarize": True,
+                        "timestamps_granularity": "word", "tag_audio_events": False},
+                files={"file": upload}, timeout=3600)
+            write_text(kept, json.dumps(data))
         upload.unlink(missing_ok=True)
         words = [w for w in data.get("words", []) if w.get("type") == "word"]
         segments = _group_words(

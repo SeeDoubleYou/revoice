@@ -7,14 +7,16 @@ pipeline predicts how long each takes to speak and keeps the best one that fits.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import socket
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ..atomic import write_text
 from ..languages import LANGUAGES
-from .base import LineRequest, Translator, env, module_missing
+from .base import LineRequest, OutOfCredits, Translator, env, module_missing
 from .rest import request_json
 
 # ---- prompts (shared by the LLM engines) -------------------------------------------------------
@@ -174,6 +176,11 @@ def _set_delivery(script, item: dict) -> None:
             u.delivery = note
 
 
+# No credits, or a spend limit: the tier's (a 429 with a code) or one's own (a 400).
+_USED_UP = re.compile(r"credit balance is too low|enforced_spend_limit_reached|billing_error|"
+                      r"reached your (specified )?(workspace )?API usage limits", re.I)
+
+
 class ClaudeTranslator(Translator):
     """Claude via the Anthropic API. The whole film's script sits in a cached system prompt, so
     every chunk is translated with full-film context at little extra cost."""
@@ -201,10 +208,27 @@ class ClaudeTranslator(Translator):
         self._notes = ""
 
     def _ask(self, task: str, schema: dict, script) -> dict:
+        """Claude's answer. Answers are kept in the dub's folder: after a pause the same questions
+        come by again, up to the one that was not answered yet, and cost nothing."""
+        key = json.dumps([self.model, self.effort, self._system_blocks(script), task, schema])
+        kept = self.ctx.path("answers", hashlib.sha1(key.encode()).hexdigest()[:20] + ".json")
+        if kept.exists():
+            return json.loads(kept.read_text(encoding="utf-8"))
+        import anthropic
+        try:
+            answer = self._send(task, schema, script)
+        except anthropic.APIStatusError as e:
+            if e.status_code == 402 or _USED_UP.search(str(e)):
+                raise OutOfCredits("Claude", str(getattr(e, "message", e))) from None
+            raise
+        write_text(kept, json.dumps(answer))
+        return answer
+
+    def _send(self, task: str, schema: dict, script) -> dict:
         # Streamed: the SDK refuses a long answer in one piece, as it could time out.
         with self.client.beta.messages.stream(
             model=self.model,
-            max_tokens=32_000,
+            max_tokens=128_000,         # who says what in a whole film is one long answer
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
             system=self._system_blocks(script),

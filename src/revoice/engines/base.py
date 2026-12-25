@@ -18,6 +18,22 @@ class EngineUnavailable(RuntimeError):
     """Raised when an engine cannot run here; the message says how to make it available."""
 
 
+class OutOfCredits(RuntimeError):
+    """A paid service refuses because the account is used up. The dub pauses: no other service takes
+    over, no step is skipped, and it goes on from here once there are credits again."""
+
+    WHERE = {"ElevenLabs": "https://elevenlabs.io/app/subscription",
+             "AudioShake": "https://dashboard.audioshake.ai",
+             "Claude": "https://platform.claude.com/spending/billing"}
+
+    def __init__(self, service: str, detail: str = ""):
+        super().__init__(f"{service} has no credits left for the next step, so the dub is paused. "
+                         f"Everything so far is saved. Add credits, then continue."
+                         + (f" ({service} said: {detail[:200]})" if detail else ""))
+        self.service = service
+        self.url = self.WHERE.get(service, "")
+
+
 @dataclass
 class Context:
     options: "Options"

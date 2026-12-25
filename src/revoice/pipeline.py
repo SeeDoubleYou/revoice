@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from dataclasses import dataclass, field, replace as with_changes
@@ -29,6 +30,8 @@ from .subtitles import Cue, cut_cues, find_subtitles, overlapping_text, read_srt
 
 SR = media.SR
 STAGES = ["prepare", "separate", "transcribe", "translate", "voice", "mix"]
+ENGINES_OF = {"separate": ["separator"], "transcribe": ["transcriber", "diarizer"],
+              "translate": ["translator"], "voice": ["voice"]}
 
 
 def job_id(input_path: Path, target_lang: str, start: float | None = None,
@@ -153,6 +156,11 @@ class Job:
         """Forget `stage` and everything after it, so the next run redoes them."""
         i = STAGES.index(stage)
         self.state["done"] = [s for s in self.state["done"] if STAGES.index(s) < i]
+        for s in STAGES[i:]:        # done anew: the choice of service is open again
+            for kind in ENGINES_OF.get(s, ()):
+                self.state["engines"].pop(kind, None)
+        if i <= STAGES.index("translate"):
+            shutil.rmtree(self.dir / "answers", ignore_errors=True)
         self._save_state()
 
     @property
@@ -173,6 +181,13 @@ class Job:
             return eng
         requested = getattr(self.options, stage)
         cls, notes = engines.choose(stage, requested, self.options.quality, lang, self.ctx)
+        order = [] if requested != "auto" else engines.PREFERENCE[self.options.quality][stage]
+        began = self.state["engines"].get(stage)
+        if began in order and order.index(began) < order.index(cls.name):
+            why = next((n for n in notes if n.startswith(f"{began}:")), began)
+            raise engines.EngineUnavailable(
+                f"This dub began with '{began}' for {stage} and does not switch to a lesser one "
+                f"halfway. To go on: {why}")
         if cls.tier == "fallback":
             better = f" Better options: {'; '.join(notes)}" if notes else ""
             self._warn(step, f"Using '{cls.name}' for {stage}: {cls.description}.{better}")
@@ -450,11 +465,15 @@ class Job:
                     self._recast(script, answer)
                     script.cast = True
                     script.save(self.script_path)
+            except engines.OutOfCredits:
+                raise
             except Exception as e:
                 script = self.script()
                 self._warn("translate", f"could not check who says what: {e}")
         try:
             names = tr.name_speakers(script)
+        except engines.OutOfCredits:
+            raise
         except Exception as e:  # naming is a nicety; never fail the run on it
             names = {}
             self._warn("translate", f"could not name characters: {e}")
@@ -576,6 +595,8 @@ class Job:
             try:
                 translator = self._engine("translator", "translate")
             except engines.EngineUnavailable:
+                if self.state["engines"].get("translator") not in (None, "hints"):
+                    raise           # it wrote the lines, so it should shorten them too
                 translator = None
         self.progress.emit("voice", 0.01, f"using {eng.name}")
         talking = {u.speaker for u in script.speech()}
@@ -631,7 +652,14 @@ class Job:
                 before[u.id] = (u.render, u.take, list(u.flags), u.translation)
                 self.progress.emit("voice", 1.0, f"again, more clearly: {i + 1} of {len(check)}")
                 u.take = attempt + u.take + 1
-                self._render_line(script, u, eng, None)
+                try:
+                    self._render_line(script, u, eng, None)
+                except BaseException:
+                    # Paused: nobody has listened to the new takes yet, so back to the earlier ones.
+                    # The new ones are kept and come by again.
+                    for x in check[:i + 1]:
+                        x.render, x.take, x.flags, x.translation = before[x.id]
+                    raise
             eng.cleanup()
         for u in lines:
             u.flags = [f for f in u.flags if not f.startswith("unclear")]
@@ -741,6 +769,8 @@ class Job:
                 try:
                     shorter = translator.shorten(script, self._line_request(script, u), text,
                                                  tempo)
+                except engines.OutOfCredits:
+                    raise
                 except Exception as e:
                     self._warn("voice", f"line {u.id}: could not shorten ({e})")
             now = self.predict_seconds(script, u, text)

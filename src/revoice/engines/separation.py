@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
 import numpy as np
 
 from .. import media
-from .base import Separator, Stems, env, module_missing
-from .rest import download, request_json
+from .base import OutOfCredits, Separator, Stems, env, module_missing
+from .rest import HTTPError, download, request_json, used_up
 
 
 class DemucsSeparator(Separator):
@@ -86,35 +87,59 @@ class AudioShakeSeparator(Separator):
 
     def separate(self, mix: Path, out_dir: Path) -> Stems:
         headers = {"x-api-key": env("AUDIOSHAKE_API_KEY") or ""}
+        # A task is paid when it starts. Its number is kept, so that a dub that was stopped while
+        # waiting picks up the same task instead of paying for another.
+        note = out_dir / "audioshake.json"
+        try:
+            task = json.loads(note.read_text(encoding="utf-8"))
+            request_json("GET", f"{self.base}/tasks/{task['id']}", headers=headers)
+        except (OSError, ValueError, KeyError):
+            task = self._start(mix, out_dir, headers)
+        except HTTPError as e:
+            if e.status != 404:
+                raise
+            task = self._start(mix, out_dir, headers)
+        note.write_text(json.dumps({"id": task["id"]}), encoding="utf-8")
+        targets = self._wait(task["id"], headers)
+        failed = [x for x in targets if x.get("status") != "completed" or not x.get("output")]
+        if failed:
+            note.unlink(missing_ok=True)        # this one is lost: the next try starts another
+            why = str(failed[0].get("error"))
+            if used_up(why):
+                raise OutOfCredits("AudioShake", why)
+            raise RuntimeError(f"AudioShake {failed[0].get('model')} failed: {why}")
+        out: dict[str, Path] = {}
+        for x in targets:
+            raw = download(x["output"][0]["link"], out_dir / f"as_{x['model']}.wav")
+            out[x["model"]] = media.save_audio(out_dir / f"{x['model']}.wav",
+                                               media.load_audio(raw, channels=2))
+        note.unlink(missing_ok=True)
+        return Stems(dialogue=out["dialogue"], background=out["music_fx"])
+
+    def _start(self, mix: Path, out_dir: Path, headers: dict) -> dict:
         upload = out_dir / "upload.flac"
         media.save_audio(upload, media.load_audio(mix, channels=2))
         asset = request_json("POST", f"{self.base}/assets", headers=headers,
                              files={"file": upload}, timeout=3600)
-        task = request_json("POST", f"{self.base}/tasks", headers=headers, json_body={
+        upload.unlink(missing_ok=True)
+        return request_json("POST", f"{self.base}/tasks", headers=headers, json_body={
             "assetId": asset["id"],
             "targets": [{"model": "dialogue", "formats": ["wav"]},
                         {"model": "music_fx", "formats": ["wav"]}],
         })
+
+    def _wait(self, task: str, headers: dict) -> list[dict]:
         started = time.monotonic()
         while True:
-            t = request_json("GET", f"{self.base}/tasks/{task['id']}", headers=headers)
+            t = request_json("GET", f"{self.base}/tasks/{task}", headers=headers)
             targets = t.get("targets", [])
             done = [x for x in targets if x.get("status") in ("completed", "error")]
             self.ctx.progress.emit("separate", 0.1 + 0.8 * len(done) / max(1, len(targets)))
             if targets and len(done) == len(targets):
-                break
+                return targets
             if time.monotonic() - started > 4 * 3600:
                 raise RuntimeError("AudioShake task did not finish within 4 hours")
             time.sleep(10)
-        out: dict[str, Path] = {}
-        for x in targets:
-            if x.get("status") != "completed" or not x.get("output"):
-                raise RuntimeError(f"AudioShake {x.get('model')} failed: {x.get('error')}")
-            raw = download(x["output"][0]["link"], out_dir / f"as_{x['model']}.wav")
-            out[x["model"]] = media.save_audio(out_dir / f"{x['model']}.wav",
-                                               media.load_audio(raw, channels=2))
-        upload.unlink(missing_ok=True)
-        return Stems(dialogue=out["dialogue"], background=out["music_fx"])
 
 
 class NoSeparation(Separator):
