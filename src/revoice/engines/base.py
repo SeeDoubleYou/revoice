@@ -143,6 +143,14 @@ class VoiceEngine(Engine):
     def prepare_speaker(self, speaker: "Speaker", reference: Path) -> None:
         """Called once per speaker before synthesis, e.g. to create a cloned voice."""
 
+    # Worth listening back to with speech recognition, to record unclear takes again.
+    @property
+    def checked(self) -> bool:
+        return self.local
+
+    def perform(self, lines: list["Utterance"]) -> None:
+        """Called once with all lines, after the speakers. For engines that need to see them together."""
+
     def synthesize(self, text: str, speaker: "Speaker", utterance: "Utterance",
                    emotion_ref: Path | None, out: Path) -> Path:
         raise NotImplementedError

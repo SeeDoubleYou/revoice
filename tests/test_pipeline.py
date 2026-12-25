@@ -479,6 +479,78 @@ def test_elevenlabs_voice_flow(clip, monkeypatch, tmp_path):
     assert ("DELETE", "https://api.elevenlabs.io/v1/voices/v123") in calls
 
 
+FAKE_CONVERTER = """
+import json, shutil, sys
+print(json.dumps({"ok": True}), flush=True)
+for line in sys.stdin:
+    r = json.loads(line)
+    shutil.copy(r["audio"], r["out"])
+    print(json.dumps({"ok": True}), flush=True)
+"""
+
+
+def test_dialogue_voices_play_the_scene_together_and_send_only_text(clip, monkeypatch, tmp_path):
+    import base64
+    import subprocess
+    import sys
+
+    from revoice.engines import voice as voice_mod
+    mp3 = tmp_path / "scene.mp3"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "sine=frequency=200:duration=6", str(mp3)], check=True)
+    worker = tmp_path / "convert.py"
+    worker.write_text(FAKE_CONVERTER)
+    played = []
+
+    def fake_json(method, url, **kw):
+        if "/shared-voices" in url:
+            return {"voices": [{"voice_id": f"stock{i}", "free_users_allowed": True}
+                               for i in range(3)]}
+        assert url.endswith("/text-to-dialogue/with-timestamps?output_format=mp3_44100_128")
+        assert "files" not in kw
+        played.append([x["text"] for x in kw["json_body"]["inputs"]])
+        return {"audio_base64": base64.b64encode(mp3.read_bytes()).decode(), "voice_segments": [
+            {"dialogue_input_index": i, "start_time_seconds": 0.9 * i,
+             "end_time_seconds": 0.9 * i + 0.8} for i in range(len(played[-1]))]}
+
+    monkeypatch.setattr(engines.TakeListener, "check", lambda self: "a tone has no words")
+    monkeypatch.setattr(voice_mod, "request_json", fake_json)
+    monkeypatch.setattr(voice_mod.DialogueVoice, "_command",
+                        lambda self, device: ([sys.executable, str(worker)], {}))
+    voice = engines.DialogueVoice(dub(clip, "en", source_lang="nl").ctx)
+    job, res = _run(clip, {"voice": voice})
+    assert res.dubbed == 2 and voice._proc is None
+    assert len(played) == 1 and len(played[0]) == 2         # one conversation, not two lines
+    # Other words for the first line: played again with the line after it.
+    script = job.script()
+    first, second = script.speech()
+    first.translation = "Everybody left"
+    script.save(job.script_path)
+    line, _ = job.rerender_line(first.id)
+    job.close_review()
+    assert [x.split("] ")[-1] for x in played[1]] == ["Everybody left", second.translation]
+    assert line.render.key != first.render.key
+
+
+def test_long_films_are_played_scene_by_scene(clip, monkeypatch):
+    from revoice.script import Utterance
+    voice = engines.DialogueVoice(dub(clip, "en", source_lang="nl").ctx)
+    voice._cast = {f"S{i}": f"v{i}" for i in range(12)}
+    lines, t = [], 0.0
+    for i in range(120):
+        t += 30.0 if i % 25 == 0 else 2.0
+        lines.append(Utterance(str(i), t, t + 1.5, f"S{i % 3}", "", translation="x" * 60))
+    scenes = []
+    monkeypatch.setattr(voice, "_perform", lambda pairs: scenes.append([u.id for u, _ in pairs]))
+    voice.perform(lines)
+    assert [i for s in scenes for i in s] == [u.id for u in lines]
+    assert all(60 * len(s) <= voice.LETTERS for s in scenes)
+    assert all(int(s[0]) % 25 == 0 for s in scenes)         # cut at the long silences
+    scenes.clear()
+    voice.perform([Utterance(str(i), i, i + 1, f"S{i}", "", translation="Hi") for i in range(12)])
+    assert [len(s) for s in scenes] == [10, 2]
+
+
 def test_never_overwrites_files_it_did_not_write(clip):
     """clip.en.srt is the person's subtitle (our hint) and clip.en.mp4 may be their own film."""
     own_srt = clip.with_name("clip.en.srt").read_bytes()

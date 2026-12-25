@@ -67,6 +67,7 @@ class Utterance:
 class Speaker:
     id: str
     name: str                                  # "Speaker 1" until a character name is known
+    kind: str = ""                             # man | woman | boy | girl, where the dialogue tells
     voice_ref: str | None = None               # reference WAV for cloning, relative to job dir
     voice_ref_seconds: float = 0.0
     engine_voice_ids: dict[str, str] = field(default_factory=dict)  # e.g. ElevenLabs voice id

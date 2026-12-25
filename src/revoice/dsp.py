@@ -83,6 +83,60 @@ def fade(x: np.ndarray, sr: int, ms: float = 10.0) -> np.ndarray:
     return x
 
 
+def quiet_spot(x: np.ndarray, sr: int, at: float, reach: float = 0.4) -> float:
+    """The quietest moment near `at` (seconds), the closest one if several are as quiet. To cut
+    between two lines without taking a word along."""
+    hop = sr // 100
+    a, b = max(0, int((at - reach) * sr)), min(len(x), int((at + reach) * sr))
+    if b - a < 12 * hop:
+        return at
+    power = np.convolve(x[a:b] ** 2, np.ones(6 * hop) / (6 * hop), "valid")[::hop]
+    when = (a + 3 * hop + np.arange(len(power)) * hop) / sr
+    level = np.maximum(10 * np.log10(power + 1e-12), -60.0)
+    return float(when[np.argmin(level + 20 * np.abs(when - at))])
+
+
+def _spectrum(x: np.ndarray, size: int = 4096) -> np.ndarray:
+    x = np.pad(x, (0, size))
+    starts = range(0, len(x) - size, size // 2)
+    window = np.hanning(size)
+    return np.mean([np.abs(np.fft.rfft(x[i:i + size] * window)) ** 2 for i in starts], axis=0)
+
+
+def convolve(x: np.ndarray, h: np.ndarray) -> np.ndarray:
+    n = len(x) + len(h) - 1
+    size = 1 << (n - 1).bit_length()
+    return np.fft.irfft(np.fft.rfft(x, size) * np.fft.rfft(h, size), size)[:n]
+
+
+def tone_match(original: np.ndarray, takes: np.ndarray, sr: int, limit_db: float = 7.0,
+               size: int = 4096) -> np.ndarray:
+    """A filter that gives `takes` the tone colour of `original`: the microphone, the distance. Its
+    delay is `size // 2` samples; it leaves the level alone."""
+    f = np.fft.rfftfreq(size, 1 / sr)
+    centres = np.geomspace(100, 16_000, 24)
+    a, b = _spectrum(original, size), _spectrum(takes, size)
+    bands = [(f > c / 1.26) & (f < c * 1.26) for c in centres]
+    gain = np.array([10 * np.log10((a[z].mean() + 1e-14) / (b[z].mean() + 1e-14)) for z in bands])
+    gain -= np.median(gain[(centres > 250) & (centres < 4000)])
+    gain = np.convolve(np.pad(np.clip(gain, -limit_db, limit_db), 1, mode="edge"),
+                       [0.25, 0.5, 0.25], "valid")
+    h = np.fft.irfft(10 ** (np.interp(f, centres, gain) / 20))
+    return np.roll(h, size // 2) * np.hanning(size)
+
+
+def room(sr: int, seconds: float = 0.38, level_db: float = -13.0) -> np.ndarray:
+    """The echo of an ordinary room, for left and right. Added to a dry take, it sounds as if it was
+    said in the scene instead of in a booth."""
+    t = np.arange(int(sr * seconds * 1.05)) / sr
+    noise = np.random.default_rng(3).standard_normal((len(t), 2))
+    ir = noise * (np.exp(-6.9 * t / seconds) * (t > 0.012))[:, None]
+    f = np.fft.rfftfreq(len(t), 1 / sr)
+    shape = (f > 150) / np.sqrt(1 + (f / 4500) ** 4)
+    ir = np.fft.irfft(np.fft.rfft(ir, axis=0) * shape[:, None], n=len(t), axis=0)
+    return ir / np.sqrt((ir ** 2).sum(axis=0)) * 10 ** (level_db / 20)
+
+
 def pitch_track(x: np.ndarray, sr: int, frame: float = 0.04, hop: float = 0.01,
                 fmin: float = 70.0, fmax: float = 1000.0) -> np.ndarray:
     """Per-frame f0 in Hz (0 where unvoiced), by normalized autocorrelation. Crude but enough to

@@ -174,3 +174,41 @@ def test_clearness_ignores_spelling_but_not_words():
     assert clearness("Mijn nieuwe vis haakjes", "Mijn nieuwe vishaakjes?") == 1.0
     assert clearness("En meneer Fisjakis.", "Mijn nieuwe vishaakjes?") < 0.8
     assert clearness("", "Hoi.") == 0.0
+
+
+def test_takes_get_the_tone_of_the_film():
+    import numpy as np
+    from revoice import dsp
+    noise = np.random.default_rng(0).standard_normal(96_000)
+    dull = np.convolve(noise, np.ones(12) / 12, "same")
+    h = dsp.tone_match(dull, noise, 48_000)
+    out = dsp.convolve(noise, h)[len(h) // 2:][:len(noise)]
+
+    def bright(x):
+        p = np.abs(np.fft.rfft(x)) ** 2
+        return 10 * np.log10(p[len(p) // 8:len(p) // 2].sum() / p[: len(p) // 24].sum())
+    assert bright(noise) - bright(out) > 4
+    delay = np.argmax(np.correlate(out[1000:5000], noise[1000:5000], "full")) - 3999
+    assert abs(delay) <= 2          # a line keeps its place
+    assert np.allclose((dsp.room(48_000) ** 2).sum(axis=0), 10 ** -1.3)
+
+
+def test_a_line_always_lasts_a_moment():
+    from revoice.engines import Segment
+    from revoice.pipeline import _line_span
+    assert _line_span(Segment(1.0, 2.0, "Hi", [("Hi", 1.0, 2.0)]), 60) == (1.0, 2.0)
+    backwards = Segment(5.0, 4.8, "Oh no", [("Oh", 5.0, 5.4), ("no", 5.1, 4.8)])
+    assert _line_span(backwards, 60) == (5.0, 5.4)
+    for seg in (Segment(3.0, 3.0, "Hey", []), Segment(60.0, 60.0, "Hey", [])):
+        a, b = _line_span(seg, 60)
+        assert 0.19 < b - a and b <= 60.001
+
+
+def test_lines_are_cut_in_the_pause_between_them():
+    import numpy as np
+    from revoice import dsp
+    sr = 48_000
+    x = np.random.default_rng(1).standard_normal(4 * sr) * 0.1
+    x[int(1.9 * sr):int(2.0 * sr)] = 0          # the pause; the service says 2.2
+    assert 1.9 < dsp.quiet_spot(x, sr, 2.2) < 2.0
+    assert dsp.quiet_spot(x[:100], sr, 0.0) == 0.0

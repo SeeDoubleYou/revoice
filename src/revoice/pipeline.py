@@ -336,8 +336,9 @@ class Job:
             if not seg.text.strip():
                 continue
             spk = seg.speaker or "S1"
-            utt = Utterance(id=str(len(script.utterances) + 1), start=round(seg.start, 3),
-                            end=round(seg.end, 3), speaker=spk, text=seg.text.strip(),
+            start, end = _line_span(seg, script.duration)
+            utt = Utterance(id=str(len(script.utterances) + 1), start=round(start, 3),
+                            end=round(end, 3), speaker=spk, text=seg.text.strip(),
                             words=[Word(w, round(s, 3), round(e, 3)) for w, s, e in seg.words])
             script.speaker(spk)
             script.utterances.append(utt)
@@ -487,6 +488,9 @@ class Job:
         lines = [u for u in script.speech() if u.translation]
         names = {k: s.name for k, s in script.speakers.items()}
         try:
+            script.save(self.script_path)
+            if lines and any(not self._rendered(script, u, eng) for u in lines):
+                eng.perform(lines)
             for i, u in enumerate(lines):
                 self._render_line(script, u, eng, translator)
                 if i % 10 == 9:
@@ -496,7 +500,7 @@ class Job:
                                    line={"id": u.id, "start": u.start, "text": u.translation,
                                          "speaker": names.get(u.speaker, u.speaker),
                                          "path": u.render.path if u.render else None})
-            if eng.local:
+            if eng.checked:
                 self._redo_unclear(script, lines, eng)
         finally:
             script.save(self.script_path)
@@ -579,6 +583,24 @@ class Job:
         if u.emotion != "original" or u.take:       # only set in review; keeps older keys valid
             h.update(f"{u.emotion}|{u.take}".encode())
         return h.hexdigest()[:16]
+
+    def _rendered(self, script: Script, u: Utterance, eng) -> bool:
+        return bool(u.render) and (self.dir / u.render.path).exists() and \
+            u.render.key == self._render_key(script, u, u.translation or "", eng)
+
+    def _tones(self, rendered: list[Utterance], dialogue: np.ndarray) -> dict[str, np.ndarray]:
+        """Per speaker, the filter that makes the takes sound recorded like the film."""
+        out = {}
+        for spk in {u.speaker for u in rendered}:
+            orig, takes, seconds = [], [], 0.0
+            for u in rendered:
+                if u.speaker == spk and seconds < 60:
+                    orig.append(dialogue[int(u.start * SR):int(u.end * SR)].mean(axis=1))
+                    takes.append(media.load_audio(self.dir / u.render.path, channels=1)[:, 0])
+                    seconds += u.duration
+            if seconds >= 1.0:          # less says more about the words than about the voice
+                out[spk] = dsp.tone_match(np.concatenate(orig), np.concatenate(takes), SR)
+        return out
 
     def _render_line(self, script: Script, u: Utterance, eng, translator) -> None:
         spk = script.speaker(u.speaker)
@@ -669,8 +691,12 @@ class Job:
         keep = np.ones(n, np.float32)       # 1 = keep original dialogue, 0 = replaced
         ramp = int(0.03 * SR)
         rendered = [u for u in script.speech() if u.translation and u.render]
+        tones, echo = self._tones(rendered, dialogue), dsp.room(SR)
         for i, u in enumerate(rendered):
             line = media.load_audio(self.dir / u.render.path, channels=1)[:, 0]
+            if u.speaker in tones:
+                tone = tones[u.speaker]
+                line = dsp.convolve(line, tone)[len(tone) // 2:][:len(line)].astype(np.float32)
             a = int(u.start * SR)
             b = min(n, a + len(line))
             if b <= a:
@@ -684,7 +710,10 @@ class Job:
             lr = np.array([np.sqrt((1 - pan) / 2), np.sqrt((1 + pan) / 2)], np.float32) * \
                 np.sqrt(2)
             seg = dsp.fade(line[: b - a] * gain, SR)
-            dub[a:b] += seg[:, None] * lr[None, :]
+            placed = seg[:, None] * lr[None, :]
+            dub[a:b] += placed
+            tail = np.stack([dsp.convolve(placed[:, c], echo[:, c]) for c in (0, 1)], axis=1)
+            dub[a:a + len(tail)] += tail[: n - a]
             # Mute the original voice under the line (and under any spill past its end).
             m0 = max(0, int((u.start - 0.05) * SR))
             m1 = min(n, max(b, int(u.end * SR)) + int(0.08 * SR))
@@ -810,6 +839,16 @@ def _smooth_mask(mask: np.ndarray, ramp: int) -> np.ndarray:
 def _pick_source_sub(subs: dict[str, Path], options: Options) -> Path | None:
     others = [lang for lang in subs if lang != options.target_lang]
     return subs[others[0]] if others else None
+
+
+def _line_span(seg: engines.Segment, duration: float) -> tuple[float, float]:
+    """When a line is said. Speech recognition now and then times a word backwards or gives it no
+    length at all; a line always lasts a moment, inside the film."""
+    start = min([seg.start, *(w[1] for w in seg.words)])
+    end = max([seg.end, *(w[2] for w in seg.words)])
+    shortest = 0.2
+    start = min(max(0.0, start), max(0.0, duration - shortest))
+    return start, max(start + shortest, min(end, duration))
 
 
 def _split_by_speaker(segments: list[engines.Segment],

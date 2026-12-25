@@ -44,7 +44,8 @@ GLOSSARY_TASK = """Read the whole script above. Return:
 2. address: for {target}, which form of address each pair of characters uses (for Dutch: "je" or \
 "u"), as short notes.
 3. speaker_names: for each speaker id, the character's name if the dialogue makes it clear (someone \
-addresses them by name, or they introduce themselves); omit speakers you are not sure about."""
+addresses them by name, or they introduce themselves), else an empty name. Also what kind of person \
+speaks: man, woman, boy or girl, or unclear when the dialogue leaves it open."""
 
 CHUNK_TASK = """Translate these lines into {target}. For each line give 3 candidates: the most \
 natural translation that fits the budget, a shorter one, and a still shorter one that keeps the \
@@ -117,8 +118,10 @@ _GLOSSARY_SCHEMA = {
         "address": {"type": "array", "items": {"type": "string"}},
         "speaker_names": {"type": "array", "items": {
             "type": "object",
-            "properties": {"speaker": {"type": "string"}, "name": {"type": "string"}},
-            "required": ["speaker", "name"], "additionalProperties": False}},
+            "properties": {"speaker": {"type": "string"}, "name": {"type": "string"},
+                           "kind": {"type": "string",
+                                    "enum": ["man", "woman", "boy", "girl", "unclear"]}},
+            "required": ["speaker", "name", "kind"], "additionalProperties": False}},
     },
     "required": ["glossary", "address", "speaker_names"],
     "additionalProperties": False,
@@ -207,6 +210,9 @@ class ClaudeTranslator(Translator):
             script.glossary[g["term"]] = g["translation"]
         notes = [f"{k} -> {v}" for k, v in script.glossary.items()] + data.get("address", [])
         self._notes = "\n".join(notes)
+        for d in data.get("speaker_names", []):
+            if d["speaker"] in script.speakers and d.get("kind") != "unclear":
+                script.speakers[d["speaker"]].kind = d.get("kind", "")
         return {d["speaker"]: d["name"] for d in data.get("speaker_names", [])}
 
     def translate(self, script, lines: list[LineRequest]) -> dict[str, list[str]]:

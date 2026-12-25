@@ -779,7 +779,8 @@ function settingsScreen() {
       s.setup.running ? [h('p', 'Installing the voice engine. This can take a while.'), h('progress', { 'aria-label': 'Installing' }),
         h('p.muted.small.mono', s.setup.log)]
         : [s.voices.length ? h('p.good', `✓ Installed: ${s.voices.join(' and ')}.`) : null,
-          s.voice_offer ? [h('p.muted', s.voices.length
+          s.voice_offer ? [h('p.muted', s.voice_offer.for === 'dialogue'
+            ? 'ElevenLabs dialogue also needs Chatterbox on this computer, to put the actors’ voices on the performance. It is free, and a download of about 6 GB.' : s.voices.length
             ? `${s.voice_offer.title} is the better voice engine for this computer. It is free, and a download of about 8 GB.`
             : `To make voices on this computer, ReVoice needs a free voice engine, ${s.voice_offer.title}. It is a large download of several gigabytes, and works best with an NVIDIA graphics card.`),
             s.setup.error ? h('p.bad', `Installing failed: ${s.setup.error}`) : null,

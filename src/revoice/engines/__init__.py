@@ -8,14 +8,15 @@ from .separation import AudioShakeSeparator, DemucsSeparator, NoSeparation
 from .transcription import (ElevenLabsScribe, FasterWhisper, FromTranscript, PyannoteDiarizer,
                             SingleSpeaker, SubtitleTranscriber, TakeListener)
 from .translation import ClaudeTranslator, OllamaTranslator, SubtitleHintTranslator
-from .voice import ChatterboxVoice, ElevenLabsVoice, PlaceholderVoice, VoxCPMVoice
+from .voice import (ChatterboxVoice, DialogueVoice, ElevenLabsVoice, PlaceholderVoice,
+                    VoxCPMVoice)
 
 STAGES: dict[str, list[type[Engine]]] = {
     "separator": [DemucsSeparator, AudioShakeSeparator, NoSeparation],
     "transcriber": [FasterWhisper, ElevenLabsScribe, SubtitleTranscriber],
     "diarizer": [PyannoteDiarizer, FromTranscript, SingleSpeaker],
     "translator": [ClaudeTranslator, OllamaTranslator, SubtitleHintTranslator],
-    "voice": [VoxCPMVoice, ChatterboxVoice, ElevenLabsVoice, PlaceholderVoice],
+    "voice": [DialogueVoice, VoxCPMVoice, ChatterboxVoice, ElevenLabsVoice, PlaceholderVoice],
 }
 
 # Preference order per quality tier. Fallback-tier engines are tried last and come with a warning;
@@ -33,7 +34,7 @@ PREFERENCE: dict[str, dict[str, list[str]]] = {
         "transcriber": ["scribe", "faster-whisper", "subtitles"],
         "diarizer": ["pyannote", "single"],
         "translator": ["claude", "ollama", "hints"],
-        "voice": ["elevenlabs", "voxcpm", "chatterbox"],
+        "voice": ["dialogue", "elevenlabs", "voxcpm", "chatterbox"],
     },
 }
 

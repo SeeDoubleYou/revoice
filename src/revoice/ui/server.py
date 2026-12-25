@@ -10,6 +10,7 @@ from __future__ import annotations
 import hmac
 import json
 import mimetypes
+import os
 import re
 import secrets
 import shutil
@@ -62,10 +63,12 @@ SERVICE_NAMES = {
     "hints": ("Subtitles", "Used word for word"),
     "voxcpm": ("VoxCPM2", "On this computer"),
     "chatterbox": ("Chatterbox", "On this computer"),
-    "elevenlabs": ("ElevenLabs", "Paid, the voices are sent to them"),
+    "dialogue": ("ElevenLabs dialogue", "Paid. Most natural; only text is sent"),
+    "elevenlabs": ("ElevenLabs clones", "Paid. The actors' voices are sent"),
 }
 SERVICE_KEYS = {"audioshake": "AUDIOSHAKE_API_KEY", "scribe": "ELEVENLABS_API_KEY",
-                "claude": "ANTHROPIC_API_KEY", "elevenlabs": "ELEVENLABS_API_KEY"}
+                "claude": "ANTHROPIC_API_KEY", "dialogue": "ELEVENLABS_API_KEY",
+                "elevenlabs": "ELEVENLABS_API_KEY"}
 
 
 class App:
@@ -102,7 +105,7 @@ class App:
                     continue
                 key = SERVICE_KEYS.get(cls.name)
                 problem = cls.check(None)
-                if problem and key:
+                if problem and key and not os.environ.get(key):
                     problem = "Needs a key"
                 elif problem:
                     problem = "Not installed"
@@ -147,7 +150,11 @@ class App:
         if self._best_voice is None:
             self._best_voice = best_local_voice()       # asks the graphics driver: once is enough
         cls = engines.get("voice", self._best_voice)
-        return None if cls.check() is None else {"name": cls.name, "title": cls.title}
+        if cls.check() is not None:
+            return {"name": cls.name, "title": cls.title, "for": "voices"}
+        if os.environ.get("ELEVENLABS_API_KEY") and engines.ChatterboxVoice.check() is not None:
+            return {"name": "chatterbox", "title": "Chatterbox", "for": "dialogue"}
+        return None
 
     def install_voice(self) -> None:
         with self._setup_lock:
@@ -157,7 +164,8 @@ class App:
         threading.Thread(target=self._install, daemon=True).start()
 
     def _install(self) -> None:
-        proc = subprocess.Popen([sys.executable, "-m", "revoice", "setup", best_local_voice()],
+        proc = subprocess.Popen([sys.executable, "-m", "revoice", "setup",
+                                 (self.voice_offer() or {"name": best_local_voice()})["name"]],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 encoding="utf-8", errors="replace")
         last = ""

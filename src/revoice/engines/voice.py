@@ -324,6 +324,251 @@ class ElevenLabsVoice(VoiceEngine):
         return f"{self.name}:{self.model_id}"
 
 
+class DialogueVoice(WorkerVoice):
+    """Whole scenes performed as one conversation by stock ElevenLabs voices (paid), then given the
+    characters' own voices on this computer.
+
+    Lines recorded one by one never sound like people talking to each other. Here every line answers
+    the one before it, in the melody of a native speaker. Only text is sent out, never a voice."""
+
+    name = "dialogue"
+    title = "Voice conversion"
+    tier = "premium"
+    local = False
+    checked = True          # a retake is a few words, not a scene
+    description = "ElevenLabs dialogue in stock voices (paid), converted on this computer"
+    languages = ElevenLabsVoice.languages
+    base = ElevenLabsVoice.base
+    model_id = "eleven_v4"
+    LETTERS = 1800          # per request; the service is unreliable above 2000
+    VOICES = 10             # per request, its limit
+    # Tried and good, in this order. Other languages use the most used voices of the library.
+    CAST = {"nl": {"child": ["94W4cf0CMSgymY1uoRiX"], "female": ["D6MRWCKoavI2xUJXmaCb"],
+                   "male": ["eQIVHCAcQuAFeJps0K5l"]}}
+    ANY = {"child": ["cgSgspJ2msm6clMCkdW9"], "female": ["EXAVITQu4vr4xnSDxMaL"],
+           "male": ["CwhRBWXzGAHq8TQ4Fs17"]}
+
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self._cast: dict[str, str] = {}             # speaker id -> stock voice id
+        self._refs: dict[str, Path] = {}            # speaker id -> sample of their own voice
+        self._library: dict[str, list[str]] = {}    # kind of voice -> stock voice ids
+
+    @classmethod
+    def check(cls, ctx=None):
+        if not env("ELEVENLABS_API_KEY"):
+            return "set ELEVENLABS_API_KEY"
+        return None if chatterbox_python() else "run `revoice setup chatterbox`"
+
+    def _command(self, device):
+        from ..workers import convert_worker
+        return [chatterbox_python(), convert_worker.__file__, device], {}
+
+    @property
+    def headers(self):
+        return {"xi-api-key": env("ELEVENLABS_API_KEY") or ""}
+
+    # ---- who plays whom ------------------------------------------------------------------------
+
+    def _voices(self, kind: str) -> list[str]:
+        if kind not in self._library:
+            lang = self.ctx.options.target_lang
+            found = []
+            try:
+                data = request_json(
+                    "GET", f"{self.base}/shared-voices?language={lang}&page_size=100"
+                           f"&gender={'male' if kind == 'male' else 'female'}"
+                           "&sort=usage_character_count_1y", headers=self.headers)
+                usable = [v for v in data.get("voices", [])
+                          if v.get("free_users_allowed") and (v.get("rate") or 1) <= 1
+                          and v.get("accent") in (None, "", "standard")]
+                # Talkers before narrators; for a child the youngest voices.
+                usable.sort(key=lambda v: (kind == "child" and v.get("age") != "young",
+                                           v.get("use_case") != "conversational"))
+                found = [v["voice_id"] for v in usable]
+            except Exception:       # the key may not be allowed to look; the known voices still work
+                pass
+            known = self.CAST.get(lang, {}).get(kind, [])
+            self._library[kind] = known + [v for v in found if v not in known] or self.ANY[kind]
+        return self._library[kind]
+
+    def prepare_speaker(self, speaker, reference):
+        voice = speaker.engine_voice_ids.get(self.name)
+        if not voice:
+            kind = {"man": "male", "woman": "female", "boy": "child", "girl": "child"}.get(
+                speaker.kind) or self._heard(reference)
+            voices = self._voices(kind)
+            taken = list(self._cast.values())
+            voice = min(voices[: self.VOICES], key=taken.count)
+            speaker.engine_voice_ids[self.name] = voice
+        self._cast[speaker.id] = voice
+        self._refs[speaker.id] = Path(reference)
+
+    @staticmethod
+    def _heard(reference: Path) -> str:
+        """Man, woman or child, by the low end of the voice: people raise it, rarely lower it."""
+        f0 = dsp.pitch_track(media.load_audio(reference, channels=1, sr=16_000)[:, 0], 16_000)
+        low = float(np.percentile(f0[f0 > 0], 10)) if (f0 > 0).any() else 120.0
+        return "male" if low < 170 else "female" if low < 205 else "child"
+
+    # ---- the performance -----------------------------------------------------------------------
+
+    def _said(self, u, text: str) -> str:
+        note = ", ".join(n for n in (u.delivery, {"calmer": "calmer", "stronger": "intense"}
+                                     .get(u.emotion)) if n)
+        return f"[{note}] {text}" if note else text
+
+    def _path(self, u, text: str) -> Path:
+        import hashlib
+        key = "|".join((self._said(u, text), self._voice_of(u.speaker), str(u.take)))
+        return self.ctx.path("lines", "dialogue",
+                             re.sub(r"[^A-Za-z0-9_.-]+", "_", u.id) + "-"
+                             + hashlib.sha1(key.encode()).hexdigest()[:16] + ".wav")
+
+    def _voice_of(self, speaker_id: str) -> str:
+        return self._cast.get(speaker_id) or self._voices("male")[0]
+
+    def _perform(self, lines: list, only: set | None = None) -> None:
+        """Have (line, text) pairs played as one conversation, and keep a file per line."""
+        import base64
+        data = request_json(
+            "POST", f"{self.base}/text-to-dialogue/with-timestamps?output_format=mp3_44100_128",
+            headers=self.headers, json_body={
+                "inputs": [{"text": self._said(u, t), "voice_id": self._voice_of(u.speaker)}
+                           for u, t in lines],
+                "model_id": self.model_id, "language_code": self.ctx.options.target_lang,
+                "settings": {"stability": 0.4}, "seed": 7 + max(u.take for u, _ in lines)})
+        tmp = self.ctx.path("lines", "dialogue", "performance.mp3")
+        tmp.write_bytes(base64.b64decode(data["audio_base64"]))
+        audio = media.load_audio(tmp, channels=1)
+        tmp.unlink(missing_ok=True)
+        spans: dict[int, tuple[float, float]] = {}
+        for s in data["voice_segments"]:
+            i, a, b = s["dialogue_input_index"], s["start_time_seconds"], s["end_time_seconds"]
+            a0, b0 = spans.get(i, (a, b))
+            spans[i] = (min(a, a0), max(b, b0))
+        # The service's times are up to a word off: cut in the pause between two lines.
+        order = sorted(spans)
+        for i, k in zip(order, order[1:]):
+            cut = dsp.quiet_spot(audio[:, 0], media.SR, (spans[i][1] + spans[k][0]) / 2)
+            spans[i], spans[k] = (spans[i][0], cut), (cut, spans[k][1])
+        for i, (a, b) in spans.items():
+            u, text = lines[i]
+            take = audio[int(a * media.SR):int(b * media.SR)]
+            if (only is None or i in only) and len(take) > 0.1 * media.SR:
+                media.save_audio(self._path(u, text), dsp.trim_silence(take, media.SR))
+
+    def perform(self, lines: list) -> None:
+        """Play all lines of the film, scene by scene. Scenes that were played before are kept."""
+        todo, scene, voices = [], [], set()
+
+        def close(at: int) -> None:
+            nonlocal scene, voices
+            todo.append(scene[:at])
+            scene = scene[at:]
+            voices = {self._voice_of(x.speaker) for x in scene}
+
+        for u in lines:
+            size = sum(len(self._said(x, x.translation)) for x in scene)
+            if scene and size + len(self._said(u, u.translation)) > self.LETTERS:
+                # Cut at the longest silence in the last half: most likely between two scenes.
+                gaps = [scene[i].start - scene[i - 1].end for i in range(1, len(scene))]
+                gaps.append(u.start - scene[-1].end)
+                half = len(gaps) // 2
+                close(half + 1 + max(range(len(gaps) - half), key=lambda i: gaps[half + i]))
+            if len(voices | {self._voice_of(u.speaker)}) > self.VOICES:
+                close(len(scene))
+            scene.append(u)
+            voices.add(self._voice_of(u.speaker))
+        todo.append(scene)
+        for n, part in enumerate(todo):
+            self.ctx.progress.emit("voice", 0.02, f"playing scene {n + 1} of {len(todo)}")
+            if any(not self._path(u, u.translation).exists() for u in part):
+                self._perform([(u, u.translation) for u in part])
+        by_speaker: dict[str, list] = {}
+        for u in lines:
+            if self._path(u, u.translation).exists() and u.speaker in self._refs:
+                by_speaker.setdefault(u.speaker, []).append((u, u.translation))
+        batches = []
+        for own in by_speaker.values():
+            seconds = self.JOINED
+            for line in own:
+                if seconds >= self.JOINED:
+                    batches.append([])
+                    seconds = 0.0
+                batches[-1].append(line)
+                seconds += media.duration_of(self._path(*line)) + self.PAUSE
+        for n, batch in enumerate(batches):
+            self.ctx.progress.emit("voice", 0.02 + 0.3 * n / len(batches),
+                                   f"giving them their own voices: {n + 1} of {len(batches)}")
+            if any(not self._own(*line).exists() for line in batch):
+                self._convert(batch)
+
+    # ---- their own voices ----------------------------------------------------------------------
+
+    JOINED = 15.0           # seconds to convert in one go: a short line alone loses its words
+    PAUSE = 0.4
+
+    def _own(self, u, text: str) -> Path:
+        played = self._path(u, text)
+        return played.with_name(played.stem + ".own.wav")
+
+    def _convert(self, lines: list, only: str | None = None) -> None:
+        """Give takes of one speaker their own voice, in one go, and keep a file per line."""
+        pause = np.zeros(int(self.PAUSE * media.SR), np.float32)
+        parts, at, spans = [pause], len(pause), []
+        for u, text in lines:
+            x = media.load_audio(self._path(u, text), channels=1)[:, 0]
+            spans.append((at, at + len(x)))
+            parts += [x, pause]
+            at += len(x) + len(pause)
+        joined = media.save_audio(self.ctx.path("lines", "dialogue", "joined.wav"),
+                                  np.concatenate(parts)[:, None])
+        out = joined.with_name("joined.own.wav")
+        self._ask({"audio": str(joined), "voice": str(self._refs[lines[0][0].speaker]),
+                   "out": str(out)})
+        audio = media.load_audio(out, channels=1)
+        margin = len(pause) // 4
+        for (u, text), (a, b) in zip(lines, spans):
+            if only in (None, u.id):
+                media.save_audio(self._own(u, text), audio[a - margin:b + margin])
+        joined.unlink(missing_ok=True)
+        out.unlink(missing_ok=True)
+
+    def _script_lines(self) -> list:
+        from ..script import Script
+        saved = self.ctx.job_dir / "script.json"
+        return [u for u in Script.load(saved).speech() if u.translation] if saved.exists() else []
+
+    def synthesize(self, text, speaker, utterance, emotion_ref, out):
+        played = self._path(utterance, text)
+        if not played.exists():         # other words now: play it again between its neighbours
+            lines = self._script_lines()
+            at = next((i for i, u in enumerate(lines) if u.id == utterance.id), None)
+            before = [] if not at else [(lines[at - 1], lines[at - 1].translation)]
+            after = [] if at is None else [(u, u.translation) for u in lines[at + 1:at + 2]]
+            self._perform([*before, (utterance, text), *after], only={len(before)})
+        if not played.exists():
+            raise RuntimeError(f"ElevenLabs left out line {utterance.id}")
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        if not speaker.voice_ref:
+            media.save_audio(out, media.load_audio(played, channels=1))
+            return Path(out)
+        own = self._own(utterance, text)
+        if not own.exists():            # with a few other lines of theirs, for the company
+            others = [(u, u.translation) for u in self._script_lines()
+                      if u.speaker == utterance.speaker and u.id != utterance.id
+                      and self._path(u, u.translation).exists()]
+            others.sort(key=lambda x: abs(x[0].start - utterance.start))
+            self._refs[utterance.speaker] = self.ctx.job_dir / speaker.voice_ref
+            self._convert([*others[:3], (utterance, text)], only=utterance.id)
+        media.save_audio(out, media.load_audio(own, channels=1))
+        return Path(out)
+
+    def cache_tag(self):
+        return f"{self.name}:{self.model_id}:2"
+
+
 class PlaceholderVoice(VoiceEngine):
     """A buzzing stand-in voice with syllable rhythm, no model. Only for tests and dry runs of the
     pipeline; never chosen automatically."""
