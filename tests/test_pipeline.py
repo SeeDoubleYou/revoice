@@ -353,6 +353,27 @@ def test_unclear_takes_are_recorded_again_and_the_clearest_is_kept(clip, vox, mo
     assert any(f.startswith("unclear") for f in first.flags) and not second.flags
 
 
+def test_a_paid_voice_records_only_what_was_unclear_when_it_was_played(clip, vox, monkeypatch):
+    """The first line lost its words on the way to their own voice, the second was played badly."""
+    voice, _ = vox
+    played, reused, heard = [], [], []
+    monkeypatch.setattr(voice, "recording", lambda u: clip, raising=False)
+    monkeypatch.setattr(voice, "same_recording", lambda u, take: reused.append((u.id, take)),
+                        raising=False)
+    rounds = iter([[0.5, 0.4], [1.0, 0.4], [1.0, 1.0]])
+
+    def clarity(self, takes, lang):
+        heard.append(len(takes))
+        played.append(all(p == clip for p, _ in takes))
+        return next(rounds)
+    monkeypatch.setattr(engines.TakeListener, "check", lambda self: None)
+    monkeypatch.setattr(engines.TakeListener, "clarity", clarity)
+    job, _ = _run(clip, {"voice": voice})
+    first, second = job.script().speech()
+    assert reused == [(first.id, 0)] and heard == [2, 2, 2] and played == [False, True, False]
+    assert first.take and second.take and not first.flags and not second.flags
+
+
 class _Msg:
     def __init__(self, payload):
         self.stop_reason = "end_turn"

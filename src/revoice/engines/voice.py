@@ -444,6 +444,7 @@ class DialogueVoice(WorkerVoice):
         tmp = self.ctx.path("lines", "dialogue", "performance.mp3")
         tmp.write_bytes(base64.b64decode(data["audio_base64"]))
         audio = media.load_audio(tmp, channels=1)
+        cuts = self._cuts(tmp, audio, [t for _, t in lines])
         tmp.unlink(missing_ok=True)
         spans: dict[int, tuple[float, float]] = {}
         for s in data["voice_segments"]:
@@ -455,11 +456,27 @@ class DialogueVoice(WorkerVoice):
         for i, k in zip(order, order[1:]):
             cut = dsp.quiet_spot(audio[:, 0], media.SR, (spans[i][1] + spans[k][0]) / 2)
             spans[i], spans[k] = (spans[i][0], cut), (cut, spans[k][1])
+        if cuts:
+            spans = dict(enumerate(zip(cuts, cuts[1:])))
         for i, (a, b) in spans.items():
             u, text = lines[i]
             take = audio[int(a * media.SR):int(b * media.SR)]
             if (only is None or i in only) and len(take) > 0.1 * media.SR:
                 media.save_audio(self._path(u, text), dsp.trim_silence(take, media.SR))
+
+    def _cuts(self, recording: Path, audio: np.ndarray, texts: list[str]) -> list[float] | None:
+        """Where one line ends and the next begins, by listening. In a long scene the service's
+        times drift by up to a second, which gives a line the end of the one before it."""
+        from ..pipeline import free_gpu_memory
+        from .transcription import TakeListener, words_per_line
+        listener = TakeListener(self.ctx)
+        if len(texts) < 4 or listener.check():      # a few lines: no time to drift
+            return None
+        found = words_per_line(listener.words(recording, self.ctx.options.target_lang), texts)
+        free_gpu_memory()
+        if sum(f is not None for f in found) < 0.6 * len(texts):
+            return None                             # hardly understood: the times are a better guess
+        return dsp.cuts_between(audio[:, 0], media.SR, found)
 
     def perform(self, lines: list) -> None:
         """Play all lines of the film, scene by scene. Scenes that were played before are kept."""
@@ -545,6 +562,19 @@ class DialogueVoice(WorkerVoice):
                 media.save_audio(self._own(u, text), audio[a - margin:b + margin])
         joined.unlink(missing_ok=True)
         out.unlink(missing_ok=True)
+
+    def recording(self, u) -> Path:
+        """The line as it was played, before it got the character's own voice."""
+        return self._path(u, u.translation)
+
+    def same_recording(self, u, take: int) -> None:
+        """Let a new take start from the recording of an earlier one, which costs nothing."""
+        import shutil
+        now, u.take = u.take, take
+        earlier = self.recording(u)
+        u.take = now
+        if earlier.exists():
+            shutil.copyfile(earlier, self.recording(u))
 
     def _script_lines(self) -> list:
         from ..script import Script

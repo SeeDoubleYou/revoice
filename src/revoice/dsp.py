@@ -96,6 +96,26 @@ def quiet_spot(x: np.ndarray, sr: int, at: float, reach: float = 0.4) -> float:
     return float(when[np.argmin(level + 20 * np.abs(when - at))])
 
 
+def cuts_between(x: np.ndarray, sr: int, spans: list) -> list[float]:
+    """Where to cut a recording of several lines, given when each is heard (None: not recognised).
+    One cut more than there are lines: the first at the start, the last at the end."""
+    total = len(x) / sr
+    cuts = [0.0]
+    for i in range(1, len(spans)):
+        before = next((k for k in range(i - 1, -1, -1) if spans[k]), None)
+        after = next((k for k in range(i, len(spans)) if spans[k]), None)
+        lo = max(cuts[-1], spans[before][1] if before is not None else 0.0)
+        hi = max(lo, spans[after][0] if after is not None else total)
+        # Unheard lines share the room between their neighbours, and leave those alone.
+        first = -1 if before is None else before
+        last = len(spans) if after is None else after
+        share = (i - first - 1) / max(1, last - first - 1) if last - first > 1 else 0.5
+        at = lo + share * (hi - lo)
+        reach = max(0.15, (hi - lo) / 2) if last - first <= 1 else 0.15
+        cuts.append(min(total, max(cuts[-1], quiet_spot(x, sr, at, reach))))
+    return cuts + [total]
+
+
 def _spectrum(x: np.ndarray, size: int = 4096) -> np.ndarray:
     x = np.pad(x, (0, size))
     starts = range(0, len(x) - size, size // 2)

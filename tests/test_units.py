@@ -215,6 +215,27 @@ def test_both_halves_of_a_shared_line_last_a_moment():
     assert last[0].start == 2.0 and last[0].end > 2.04
 
 
+def test_lines_are_found_back_in_a_recording_of_a_scene():
+    import numpy as np
+    from revoice import dsp
+    from revoice.engines.transcription import words_per_line
+    lines = ["Hoezo?", "Schat?", "Dat is het.", "Kevin!", "Dat is het niet."]
+    heard = [("Hoezo?", 0.1, 0.5), ("Schat,", 1.0, 1.4), ("dat", 2.0, 2.1), ("is", 2.1, 2.2),
+             ("het.", 2.2, 2.4), ("Dat", 5.0, 5.1), ("is", 5.1, 5.2), ("het", 5.2, 5.3),
+             ("niet.", 5.3, 5.6)]
+    found = words_per_line(heard, lines)
+    assert found == [(0.1, 0.5), (1.0, 1.4), (2.0, 2.4), None, (5.0, 5.6)]
+    sr = 48_000
+    x = np.zeros(6 * sr, np.float32)
+    for a, b in [f for f in found if f] + [(3.0, 3.6)]:      # Kevin is said, but not recognised
+        x[int(a * sr):int(b * sr)] = 0.1 * np.random.default_rng(1).standard_normal(
+            int(b * sr) - int(a * sr))
+    cuts = dsp.cuts_between(x, sr, found)
+    assert len(cuts) == 6 and cuts[0] == 0 and cuts[-1] == 6
+    for cut, (a, b) in zip(cuts[1:], [(0.5, 1.0), (1.4, 2.0), (2.4, 3.0), (3.6, 5.0)]):
+        assert a <= cut <= b
+
+
 def test_lines_are_cut_in_the_pause_between_them():
     import numpy as np
     from revoice import dsp

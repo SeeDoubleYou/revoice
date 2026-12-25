@@ -630,7 +630,8 @@ class Job:
 
     def _redo_unclear(self, script: Script, lines: list[Utterance], eng) -> None:
         """Voice models slip now and then: a word swallowed or replaced. Listen to every take with
-        speech recognition, and record the unclear ones again, twice at most."""
+        speech recognition, and record the unclear ones again, twice at most. With a paid voice only
+        the worst are recorded again: a word or two is often clear to people and not to a model."""
         listener = engines.TakeListener(self.ctx)
         if listener.check():
             return
@@ -651,10 +652,24 @@ class Job:
             check = [u for u in check if score[u.id] < 0.9]
             if not check or attempt == 2:
                 break
+            fine: set[str] = set()
+            if hasattr(eng, "recording"):
+                # Clear when it was played, but not in their own voice: only that part again.
+                known = [u for u in check if eng.recording(u).exists()]
+                played = listener.clarity([(eng.recording(u), u.translation) for u in known],
+                                          script.target_lang)
+                free_gpu_memory()
+                fine = {u.id for u, now in zip(known, played) if now > score[u.id] + 0.05}
+                worst = sorted((u for u in check if u.id not in fine and score[u.id] < 0.6
+                                and len(u.translation.split()) > 1), key=lambda u: score[u.id])
+                paid = {u.id for u in worst[:max(3, len(lines) // 20)]}
+                check = [u for u in check if u.id in fine or u.id in paid]
             for i, u in enumerate(check):
                 before[u.id] = (u.render, u.take, list(u.flags), u.translation)
                 self.progress.emit("voice", 1.0, f"again, more clearly: {i + 1} of {len(check)}")
                 u.take = attempt + u.take + 1
+                if u.id in fine:
+                    eng.same_recording(u, before[u.id][1])
                 try:
                     self._render_line(script, u, eng, None)
                 except BaseException:
