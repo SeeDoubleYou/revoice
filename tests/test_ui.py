@@ -184,6 +184,27 @@ def test_part_of_a_film(client, clip):
     assert client.raw("GET", f"/api/jobs/{job}/clip/0/dub.mp4")[0].status == 200
 
 
+def test_the_next_part_is_joined_to_the_first(client, clip):
+    job = _dub(client, clip, options={"length": "0:04"})
+    d = client.wait(job, "done")
+    assert d["parts"] == 1 and 2.5 < d["next"]["start"] < 3
+    later = client("POST", f"jobs/{job}/continue", {"length": ""})["id"]
+    client("POST", f"jobs/{job}/continue", {}, status=409)
+    d = client.wait(later, "done")
+    assert d["parts"] == 2 and d["next"] == {}
+    assert Path(d["output"]).name == "clip.en.mp4"
+    assert client("GET", f"jobs/{job}")["next"] == {"id": later}
+    client("DELETE", f"jobs/{job}", status=409)
+    # A change in the first part reaches the joined film too.
+    before = Path(d["output"]).stat().st_mtime_ns
+    client("POST", f"jobs/{job}/update", {})
+    client.wait(job, "done")
+    client.wait(later, "done")
+    assert Path(d["output"]).stat().st_mtime_ns > before
+    client("DELETE", f"jobs/{later}")
+    client("DELETE", f"jobs/{job}")
+
+
 def test_a_step_that_runs_again_drops_its_old_warnings():
     from revoice.ui.jobs import Live
     live = Live({"id": "x"})

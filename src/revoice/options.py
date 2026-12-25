@@ -47,6 +47,7 @@ class Options:
     subs: list[str] = field(default_factory=list)   # extra subtitle files to use as hints
     start: float | None = None                # dub only a part: where it starts, in seconds ...
     length: float | None = None               # ... and how long it is (None: to the end)
+    after: str | None = None                  # the job (folder name) of the part this one follows
     quality: str = "standard"                 # standard (local or cheap engines) | premium (paid APIs)
     output: str | None = None                 # None: next to the input as "<name>.<lang>.<ext>"
     loudness: str = "match"

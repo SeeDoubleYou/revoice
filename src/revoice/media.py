@@ -31,7 +31,7 @@ def require_ffmpeg() -> None:
             )
 
 
-def _run(cmd: list[str], *, input: bytes | None = None) -> bytes:
+def run(cmd: list[str], *, input: bytes | None = None) -> bytes:
     proc = subprocess.run(cmd, input=input, capture_output=True)
     if proc.returncode != 0:
         tail = proc.stderr.decode("utf-8", "replace").strip().splitlines()[-8:]
@@ -72,7 +72,7 @@ class MediaInfo:
 
 def probe(path: str | Path) -> MediaInfo:
     require_ffmpeg()
-    out = _run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format",
+    out = run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format",
                 "-show_streams", str(path)])
     data = json.loads(out)
     streams = []
@@ -124,7 +124,7 @@ def load_audio(path: str | Path, *, stream: int | None = None, channels: int = 2
     else:
         cmd += ["-map", "0:a:0"]
     cmd += ["-ac", str(channels), "-ar", str(sr), "-f", "f32le", "-"]
-    raw = _run(cmd)
+    raw = run(cmd)
     return np.frombuffer(raw, dtype=np.float32).reshape(-1, channels).copy()
 
 
@@ -136,14 +136,14 @@ def save_audio(path: str | Path, audio: np.ndarray, sr: int = SR) -> Path:
         audio = audio[:, None]
     codec = "flac" if path.suffix == ".flac" else "pcm_f32le"
     extra = ["-sample_fmt", "s32"] if codec == "flac" else []
-    _run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "f32le", "-ar", str(sr),
+    run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "f32le", "-ar", str(sr),
           "-ac", str(audio.shape[1]), "-i", "-", "-c:a", codec, *extra, str(path)],
          input=audio.tobytes())
     return path
 
 
 def duration_of(path: str | Path) -> float:
-    out = _run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+    out = run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                 "-of", "default=nw=1:nk=1", str(path)])
     return float(out.strip() or 0)
 
@@ -174,7 +174,7 @@ def normalize_loudness(src: str | Path, dst: str | Path, *, target_i: float, tar
     af = (f"loudnorm=I={target_i}:TP={target_tp}:LRA={max(target_lra, m['lra'])}:"
           f"measured_I={m['i']}:measured_TP={m['tp']}:measured_LRA={m['lra']}:"
           f"measured_thresh={m['thresh']}:offset={m['offset']}:linear=true")
-    _run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(src), "-af", af,
+    run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(src), "-af", af,
           "-ar", str(SR), "-c:a", "pcm_f32le", str(dst)])
     return m
 
@@ -206,7 +206,7 @@ def time_stretch(src: str | Path, dst: str | Path, tempo: float) -> None:
         af = f"rubberband=tempo={tempo:.4f}:formant=preserved:pitchq=quality:transients=smooth"
     else:
         af = f"atempo={tempo:.4f}"
-    _run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(src), "-af", af,
+    run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(src), "-af", af,
           "-ar", str(SR), "-c:a", "pcm_f32le", str(dst)])
 
 
@@ -216,7 +216,7 @@ TEXT_SUB_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 
 
 def extract_subtitle(path: str | Path, stream: int, dst: str | Path) -> Path:
-    _run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(path), "-map", f"0:{stream}",
+    run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(path), "-map", f"0:{stream}",
           "-c:s", "srt", str(dst)])
     return Path(dst)
 
@@ -232,7 +232,7 @@ def cut(src: str | Path, dst: str | Path, start: float, length: float | None) ->
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     span = ["-ss", f"{start:.3f}"] + (["-t", f"{length:.3f}"] if length is not None else [])
-    _run(["ffmpeg", "-v", "error", "-nostdin", "-y", *span, "-i", str(src),
+    run(["ffmpeg", "-v", "error", "-nostdin", "-y", *span, "-i", str(src),
           "-map", "0:V:0?", "-map", "0:a", "-map_chapters", "-1",
           "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
           "-c:a", "aac", "-b:a", "320k", str(dst)])
@@ -284,5 +284,5 @@ def mux(*, video: str | Path, dub_audio: str | Path, out: str | Path, info: Medi
         cmd += ["-movflags", "+faststart"]
     cmd += [str(out)]
     out.parent.mkdir(parents=True, exist_ok=True)
-    _run(cmd)
+    run(cmd)
     return out

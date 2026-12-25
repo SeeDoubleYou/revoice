@@ -551,6 +551,60 @@ def test_long_films_are_played_scene_by_scene(clip, monkeypatch):
     assert [len(s) for s in scenes] == [10, 2]
 
 
+def _next(job, clip, length=None):
+    """The part after `job`, with the same offline engines."""
+    from revoice import parts
+    opts = parts.carry_on(job.dir, length)
+    new = dub(clip, "en", options=opts)
+    new.engine_overrides = {
+        "separator": engines.NoSeparation(new.ctx),
+        "transcriber": engines.SubtitleTranscriber(new.ctx, new.dir / "subs" / "part.nl.srt"),
+        "diarizer": engines.SingleSpeaker(new.ctx),
+        "translator": FakeTranslator(new.ctx),
+        "voice": engines.PlaceholderVoice(new.ctx)}
+    return new
+
+
+def test_a_film_in_parts_becomes_one_film(clip):
+    import numpy as np
+    job = dub(clip, "en", source_lang="nl", length=4.0)      # ends halfway the second line
+    first, res = _run(clip, {"transcriber": engines.SubtitleTranscriber(
+        job.ctx, job.dir / "subs" / "part.nl.srt")}, length=4.0)
+    made = {p: p.stat().st_mtime_ns for p in first.dir.rglob("*.wav")}
+    second = _next(first, clip)
+    assert 2.5 < second.options.start < 3.0 and second.options.length is None
+    out = second.run().output
+    assert out == clip.with_name("clip.en.mp4") and res.output.exists()
+    assert abs(probe(out).duration - probe(clip).duration) < 0.2
+    assert {p: p.stat().st_mtime_ns for p in made} == made      # nothing was made again
+    # The line that was cut in two is in there once, whole, and in its place.
+    from revoice.subtitles import read_srt
+    cues = read_srt(second.state["sidecar"])
+    assert len(cues) == 2 and abs(cues[1].start - 3.0) < 0.05
+    # The sound under the voices runs on without a jump or a shift.
+    a = load_audio(clip, channels=1)[:, 0]
+    b = load_audio(out, stream=2, channels=1)[:, 0]
+    n = min(len(a), len(b))
+    assert np.corrcoef(a[:n], b[:n])[0, 1] > 0.99
+    dubbed = load_audio(out, stream=1, channels=1)[:, 0]
+    s = int(8.2 * 48_000)
+    assert np.corrcoef(a[s:s + 24_000], dubbed[s:s + 24_000])[0, 1] > 0.95
+    # The character is the same one, with the voice from the first part.
+    one, two = first.script().speakers["S1"], second.script().speakers["S1"]
+    assert two.known and two.name == one.name == "Kevin"
+    with pytest.raises(ValueError, match="to the end"):
+        _next(second, clip)
+
+
+def test_known_characters_are_recognised_by_their_sample():
+    from revoice.parts import recognise
+    intro = [(0.0, 10.0, "speaker_0"), (11.5, 20.0, "speaker_1")]
+    heard = [(0.2, 9.8, "speaker_1"), (11.6, 19.0, "speaker_0"), (30.0, 32.0, "speaker_1"),
+             (33.0, 34.0, "speaker_2"), (35.0, 36.0, "speaker_0")]
+    assert recognise(heard, intro, {"speaker_0", "speaker_1", "speaker_2"}) == {
+        "speaker_1": "speaker_0", "speaker_0": "speaker_1", "speaker_2": "speaker_2_2"}
+
+
 def test_never_overwrites_files_it_did_not_write(clip):
     """clip.en.srt is the person's subtitle (our hint) and clip.en.mp4 may be their own film."""
     own_srt = clip.with_name("clip.en.srt").read_bytes()

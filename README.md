@@ -106,6 +106,7 @@ revoice FILE [FILE or FOLDER ...] [--to nl] [options]
   --subs FILE.srt       extra subtitles as translation hints
   --start 1:02:30       dub only a part: where it starts (1:02:30, 2:00 or seconds) ...
   --length 2:00         ... and how long it is (default: to the end)
+  --continue            dub the next part, from where the last one stopped, and join them
   --quality premium     use paid APIs where keys are set
   -o FILE               output file
   --loudness PRESET     match (default: same as the original), ebu, atsc, home, web
@@ -118,6 +119,11 @@ revoice ui              the app; --port, --no-browser, --engine STAGE=NAME
 revoice doctor          what this computer can run
 revoice jobs            finished and paused jobs
 ```
+
+A film can be dubbed in parts: first `--length 15:00`, then `--continue` for the rest (in the app: "Dub the
+next part" on a finished part). The next part starts between two lines, keeps the characters' voices and
+makes nothing again. Its file holds all parts so far; after the last part, that is the whole film with its
+picture untouched. Removing an earlier part is only possible after the later ones.
 
 With `--start` or `--length` (in the app: "Dub only a part") the new file holds only that part, named
 `Movie 1.02.30-1.04.30.nl.mkv`. The film's own subtitles are cut to match. The picture of a part is

@@ -97,6 +97,7 @@ class ElevenLabsScribe(Transcriber):
     tier = "premium"
     description = "ElevenLabs Scribe (paid, needs ELEVENLABS_API_KEY; includes speakers)"
     model_id = env("REVOICE_SCRIBE_MODEL") or "scribe_v2"
+    labels_speakers = True
 
     @classmethod
     def check(cls, ctx=None):

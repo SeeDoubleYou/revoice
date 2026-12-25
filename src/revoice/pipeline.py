@@ -13,15 +13,16 @@ import os
 import re
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as with_changes
 from pathlib import Path
 
 import numpy as np
 
-from . import dsp, engines, media
+from . import dsp, engines, media, parts
 from .atomic import read_text, replace
 from .events import Event, Listener, Progress
 from .languages import LANGUAGES, from_container_tag, resolve
+from .parts import default_jobs_root
 from .options import LOUDNESS_PRESETS, Options, format_time
 from .script import Render, Script, Utterance, Word
 from .subtitles import Cue, cut_cues, find_subtitles, overlapping_text, read_srt, subtitle_language, write_srt
@@ -30,17 +31,15 @@ SR = media.SR
 STAGES = ["prepare", "separate", "transcribe", "translate", "voice", "mix"]
 
 
-def default_jobs_root() -> Path:
-    return Path(os.environ.get("REVOICE_HOME", Path.home() / ".revoice")) / "jobs"
-
-
 def job_id(input_path: Path, target_lang: str, start: float | None = None,
-           length: float | None = None) -> str:
+           length: float | None = None, after: str | None = None) -> str:
     """Folder name of a job: the same file (or part of it) and language always map to the same job."""
     st = input_path.stat()
     key = f"{input_path}|{st.st_size}|{int(st.st_mtime)}|{target_lang}"
     if start is not None or length is not None:
         key += f"|{start or 0:.3f}+{length or 0:.3f}"
+    if after:
+        key += f"|{after}"
     slug = re.sub(r"[^A-Za-z0-9]+", "-", input_path.stem).strip("-")[:40] or "job"
     return f"{slug}-{target_lang}-{hashlib.sha1(key.encode()).hexdigest()[:8]}"
 
@@ -117,7 +116,7 @@ class Job:
         self.progress = Progress(listeners)
         self.dir = Path(options.work_dir) if options.work_dir else \
             default_jobs_root() / job_id(self.input, options.target_lang,
-                                           options.start, options.length)
+                                           options.start, options.length, options.after)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.state_path = self.dir / "job.json"
         self.state = self._load_state()
@@ -208,7 +207,7 @@ class Job:
         res = Result(output=out, job_dir=self.dir, lines=len(s.utterances),
                      dubbed=sum(1 for u in s.utterances if u.dubbed and u.render),
                      flagged=sum(1 for u in s.utterances if u.flags),
-                     speakers=len(s.speakers), seconds=time.monotonic() - started,
+                     speakers=len({u.speaker for u in s.speech()}), seconds=time.monotonic() - started,
                      engines=dict(self.state["engines"]), warnings=self.warnings)
         self.progress.emit("mix", 1.0, f"wrote {out}", kind="done", output=str(out))
         return res
@@ -247,6 +246,8 @@ class Job:
     def _stage_prepare(self) -> None:
         film = media.probe(self.input)
         check_part(self.options, film.duration)
+        parts.chain(self.options.after)         # fails early when the part before is gone
+        self.state["film_duration"] = film.duration
         subs = self._find_subs(film)
         self._check_can_translate(subs)
         self.state["subtitles"] = {k: str(v) for k, v in subs.items()}
@@ -311,7 +312,23 @@ class Job:
                 tr.srt = subs.get(src_hint) if src_hint else _pick_source_sub(subs, self.options)
         self.state["engines"]["transcriber"] = tr.name
         self.progress.emit("transcribe", 0.02, f"using {tr.name}")
-        transcript = tr.transcribe(dialogue, src_hint)
+        # A later part: put the voices of the characters we know in front, to recognise them.
+        before = parts.chain(self.options.after)
+        known = parts.characters(before[-1], self.dir) if before else {}
+        intro_seconds, intro, introduced = 0.0, [], dialogue
+        if known:
+            introduced = self.dir / "tmp" / "introduced.wav"
+            intro_seconds, intro = parts.introduce(dialogue, known, self.dir, introduced)
+        labels = known and tr.labels_speakers
+        transcript = tr.transcribe(introduced if labels else dialogue, src_hint)
+        if labels:
+            names = parts.recognise([(s.start, s.end, s.speaker) for s in transcript.segments
+                                     if s.speaker], intro, set(known))
+            transcript.segments = [
+                engines.Segment(s.start - intro_seconds, s.end - intro_seconds, s.text,
+                                [(w, a - intro_seconds, b - intro_seconds) for w, a, b in s.words],
+                                names.get(s.speaker, s.speaker))
+                for s in transcript.segments if s.start >= intro_seconds - 0.5]
         source = transcript.language or src_hint
         if not source:
             raise RuntimeError("Could not tell the source language; pass --from (e.g. --from en)")
@@ -326,12 +343,22 @@ class Job:
             dia = self.engine_overrides.get("diarizer") or self._engine("diarizer", "transcribe")
             self.state["engines"]["diarizer"] = dia.name
             self.progress.emit("transcribe", 0.75, f"telling voices apart ({dia.name})")
-            turns = dia.diarize(dialogue)
+            turns = dia.diarize(introduced)
+            if known and turns:
+                names = parts.recognise(turns, intro, set(known))
+                turns = [(a - intro_seconds, b - intro_seconds, names[x]) for a, b, x in turns
+                         if b > intro_seconds]
         else:
             self.state["engines"]["diarizer"] = "transcript"
 
         script = Script(source_lang=source, target_lang=self.options.target_lang,
-                        duration=self.state["media"]["duration"])
+                        duration=self.state["media"]["duration"], speakers=known)
+        if known:
+            introduced.unlink(missing_ok=True)
+            earlier = Script.load(before[-1] / "script.json")
+            script.glossary, script.address = earlier.glossary, earlier.address
+            script.before = [f"{earlier.speaker(u.speaker).name}: {u.translation}"
+                             for u in earlier.speech() if u.translation][-15:]
         for seg in _split_by_speaker(transcript.segments, turns):
             if not seg.text.strip():
                 continue
@@ -354,7 +381,7 @@ class Job:
         self._build_voice_refs(script, dialogue)
         script.save(self.script_path)
         n_speech = len(script.speech())
-        n_voices = len(script.speakers)
+        n_voices = len({u.speaker for u in script.speech()})
         self.progress.info("transcribe", f"{n_speech} lines, {n_voices} "
                                          f"voice{'' if n_voices == 1 else 's'}, "
                                          f"source {LANGUAGES[source].name}")
@@ -388,19 +415,21 @@ class Job:
             clean = dsp.active_rms_db(v, SR) - dsp.rms_db(b)        # higher = cleaner
             by_spk.setdefault(u.speaker, []).append((clean, u))
         for spk_id, spk in script.speakers.items():
+            if spk.voice_ref_seconds >= parts.SHORT_REF:
+                continue            # from an earlier part: the voice stays as it was
             cands = sorted(by_spk.get(spk_id, []), key=lambda t: -t[0])
             if not cands:   # very short parts: use whatever they said
                 cands = [(0.0, u) for u in script.speech() if u.speaker == spk_id]
-            parts, total = [], 0.0
+            clips, total = [], 0.0
             for _, u in cands:
                 a = media.load_audio(dialogue, channels=1, start=u.start, end=u.end)
-                parts += [dsp.fade(a, SR), np.zeros((int(0.3 * SR), 1), np.float32)]
+                clips += [dsp.fade(a, SR), np.zeros((int(0.3 * SR), 1), np.float32)]
                 total += u.duration
                 if total >= 90:
                     break
-            if not parts:
+            if not clips or total <= spk.voice_ref_seconds:
                 continue
-            ref = np.concatenate(parts)
+            ref = np.concatenate(clips)
             ref *= 10 ** ((-20 - dsp.active_rms_db(ref, SR)) / 20)     # -20 dBFS speech level
             rel = Path("voices") / f"{_safe(spk_id)}.wav"
             media.save_audio(self.dir / rel, np.clip(ref, -1, 1))
@@ -420,8 +449,17 @@ class Job:
             names = {}
             self._warn("translate", f"could not name characters: {e}")
         for spk_id, name in names.items():
-            if spk_id in script.speakers and name:
-                script.speakers[spk_id].name = name
+            spk = script.speakers.get(spk_id)
+            if spk is None or not name or (spk.known and not spk.name.startswith("Speaker ")):
+                continue
+            same = next((s for s in script.speakers.values() if s.known and s.name == name), None)
+            if same and not spk.known:          # an old friend who was not recognised by voice
+                for u in script.utterances:
+                    if u.speaker == spk_id:
+                        u.speaker = same.id
+                del script.speakers[spk_id]
+            else:
+                spk.name = name
         todo = [u for u in script.speech() if not u.locked and not u.translation]
         if todo:
             reqs = [self._line_request(script, u) for u in todo]
@@ -482,8 +520,9 @@ class Job:
             except engines.EngineUnavailable:
                 translator = None
         self.progress.emit("voice", 0.01, f"using {eng.name}")
+        talking = {u.speaker for u in script.speech()}
         for spk in script.speakers.values():
-            if spk.voice_ref:
+            if spk.voice_ref and (spk.id in talking or eng.casts):
                 eng.prepare_speaker(spk, self.dir / spk.voice_ref)
         lines = [u for u in script.speech() if u.translation]
         names = {k: s.name for k, s in script.speakers.items()}
@@ -738,26 +777,32 @@ class Job:
         tmp.unlink(missing_ok=True)
 
         # Translated subtitles (the dub script) as a by-product.
-        cues = [Cue(u.start, max(u.end, u.start + (u.render.duration if u.render else 0)),
-                    u.translation) for u in script.speech() if u.translation]
+        cues, video, where = _dub_cues(script), self.source, self.options
+        if self.options.after:
+            self.progress.emit("mix", 0.7, "joining the parts")
+            final, cues, video, where = self._join(final, cues)
         # Nobody speaks: no subtitles, as ffmpeg refuses an empty file.
         srt = write_srt(cues, out_dir / f"dub.{script.target_lang}.srt") if cues else None
 
         self.progress.emit("mix", 0.75, "writing the file")
         lang = LANGUAGES[script.target_lang]
         out = Path(self.options.output) if self.options.output else \
-            self._free_path(output_path(self.input, self.options,
+            self._free_path(output_path(self.input, where,
                                         media.probe(self.input).duration), "output")
-        info = media.probe(self.source)
+        info = media.probe(video)
         # Write aside, then rename: a pause or a full disk never leaves a broken film behind.
         part = out.with_name(f"{out.stem}.part{out.suffix}")
         try:
-            media.mux(video=self.source, dub_audio=final, out=part, info=info, lang_iso3=lang.iso3,
+            media.mux(video=video, dub_audio=final, out=part, info=info, lang_iso3=lang.iso3,
                       lang_name=lang.native, srt=srt,
                       keep_original_audio=self.options.keep_original_audio)
             replace(part, out)
         finally:
             part.unlink(missing_ok=True)
+            if self.options.after:
+                final.unlink(missing_ok=True)
+                if video != self.input:
+                    video.unlink(missing_ok=True)
         self.state["output"] = str(out)
         if srt:
             sidecar = self._free_path(out.with_suffix(".srt"), "sidecar")
@@ -765,6 +810,28 @@ class Job:
             self.state["sidecar"] = str(sidecar)
         if self.options.write_benchmark_manifest:
             self._write_bench_manifest(script)
+
+    def _join(self, mix: Path, cues: list[Cue]) -> tuple[Path, list[Cue], Path, Options]:
+        """All parts up to this one as one: the sound, the subtitles, the picture to go with them,
+        and which stretch of the film that is."""
+        before = parts.chain(self.options.after)
+        starts = [parts.start_of(parts.state_of(p)) for p in before] + [self.options.start or 0.0]
+        lengths = [b - a for a, b in zip(starts, starts[1:])]
+        sound = parts.join_audio([*((p / "out" / "dub_mix.wav", n)
+                                    for p, n in zip(before, lengths)), (mix, None)],
+                                 self.dir / "out" / "joined.wav")
+        together: list[Cue] = []
+        for p, start, n in zip(before, starts, lengths):
+            together += [Cue(start + c.start, start + min(c.end, n), c.text)
+                         for c in _dub_cues(Script.load(p / "script.json")) if c.start < n]
+        together += [Cue(starts[-1] + c.start, starts[-1] + c.end, c.text) for c in cues]
+        film = media.probe(self.input).duration
+        end = starts[-1] + self.state["media"]["duration"]
+        if starts[0] == 0 and end > film - 1:       # the whole film: its picture stays untouched
+            return sound, together, self.input, with_changes(self.options, start=None, length=None)
+        video = media.cut(self.input, self.dir / "joined.tmp.mkv", starts[0], end - starts[0])
+        return (sound, [Cue(c.start - starts[0], c.end - starts[0], c.text) for c in together], video,
+                with_changes(self.options, start=starts[0], length=end - starts[0]))
 
     def _free_path(self, path: Path, key: str) -> Path:
         """`path`, or a numbered variant when a file we did not write is already there. "Movie.nl.srt"
@@ -807,6 +874,11 @@ class Job:
 
 
 # ---- helpers -----------------------------------------------------------------------------------
+
+
+def _dub_cues(script: Script) -> list[Cue]:
+    return [Cue(u.start, max(u.end, u.start + (u.render.duration if u.render else 0)), u.translation)
+            for u in script.speech() if u.translation]
 
 
 def _safe(s: str) -> str:

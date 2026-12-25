@@ -97,6 +97,8 @@ class Transcript:
 
 
 class Transcriber(Engine):
+    labels_speakers = False         # True: also tells the voices apart
+
     def transcribe(self, dialogue: Path, language: str | None) -> Transcript:
         raise NotImplementedError
 
@@ -147,6 +149,9 @@ class VoiceEngine(Engine):
     @property
     def checked(self) -> bool:
         return self.local
+
+    # Who gets which voice depends on who else is in the film, also when they are silent now.
+    casts = False
 
     def perform(self, lines: list["Utterance"]) -> None:
         """Called once with all lines, after the speakers. For engines that need to see them together."""

@@ -68,6 +68,7 @@ class Speaker:
     id: str
     name: str                                  # "Speaker 1" until a character name is known
     kind: str = ""                             # man | woman | boy | girl, where the dialogue tells
+    known: bool = False                        # met in an earlier part of the film
     voice_ref: str | None = None               # reference WAV for cloning, relative to job dir
     voice_ref_seconds: float = 0.0
     engine_voice_ids: dict[str, str] = field(default_factory=dict)  # e.g. ElevenLabs voice id
@@ -82,6 +83,8 @@ class Script:
     utterances: list[Utterance] = field(default_factory=list)
     speakers: dict[str, Speaker] = field(default_factory=dict)
     glossary: dict[str, str] = field(default_factory=dict)  # names and terms kept consistent
+    address: list[str] = field(default_factory=list)        # who says "je" to whom, and who "u"
+    before: list[str] = field(default_factory=list)         # the last lines of the part before
 
     # ---- queries -------------------------------------------------------------------------------
 

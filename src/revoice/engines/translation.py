@@ -61,7 +61,8 @@ SHORTEN_TASK = """This {target} line for {speaker} took {ratio:.0%} of the time 
 Original ({source_lang}): "{source}"
 {hint}
 Give 3 shorter {target} versions, each at most {words} words, that keep the essential meaning and \
-still sound natural when spoken."""
+still sound natural when spoken. Each must be something a person would really say, not a telegram: \
+leave out a side detail rather than the small words that hold a sentence together."""
 
 
 def _budget_words(seconds: float, lang: str) -> int:
@@ -183,6 +184,7 @@ class ClaudeTranslator(Translator):
             messages=[{"role": "user", "content": task}],
         ) as stream:
             resp = stream.get_final_message()
+        self._count(resp.usage)
         if resp.stop_reason == "refusal":
             raise RuntimeError("Claude declined to translate this part of the script.")
         if resp.stop_reason == "max_tokens":
@@ -190,11 +192,32 @@ class ClaudeTranslator(Translator):
         text = "".join(b.text for b in resp.content if b.type == "text")
         return json.loads(text)
 
+    def _count(self, usage) -> None:
+        """Add up what this dub used, in `usage.json` in its folder."""
+        path = self.ctx.path("usage.json")
+        try:
+            total = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            total = {}
+        mine = total.setdefault("claude", {"requests": 0})
+        mine["requests"] += 1
+        for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                  "cache_read_input_tokens"):
+            mine[k] = mine.get(k, 0) + (getattr(usage, k, None) or 0)
+        path.write_text(json.dumps(total, indent=1), encoding="utf-8")
+
     def _system_blocks(self, script) -> list[dict]:
         target = LANGUAGES[script.target_lang].name
         source = LANGUAGES[script.source_lang].name if script.source_lang in LANGUAGES else "source"
         listing = _script_listing(script)
         notes = f"\n\nGlossary and notes:\n{self._notes}" if self._notes else ""
+        known = [f"{s.id} = {s.name}" for s in script.speakers.values() if s.known]
+        if known:
+            notes += "\n\nThis is a later part of the film. Speakers from the earlier parts:\n" \
+                     + "\n".join(known)
+        if script.before:
+            notes += "\n\nThe last lines before this part, as they were dubbed:\n" \
+                     + "\n".join(script.before)
         return [
             {"type": "text", "text": SYSTEM.format(target=target)},
             {"type": "text",
@@ -208,11 +231,12 @@ class ClaudeTranslator(Translator):
         data = self._ask(GLOSSARY_TASK.format(target=target), _GLOSSARY_SCHEMA, script)
         for g in data.get("glossary", []):
             script.glossary[g["term"]] = g["translation"]
-        notes = [f"{k} -> {v}" for k, v in script.glossary.items()] + data.get("address", [])
-        self._notes = "\n".join(notes)
+        script.address = list(dict.fromkeys([*script.address, *data.get("address", [])]))
+        self._notes = "\n".join([*(f"{k} -> {v}" for k, v in script.glossary.items()), *script.address])
         for d in data.get("speaker_names", []):
-            if d["speaker"] in script.speakers and d.get("kind") != "unclear":
-                script.speakers[d["speaker"]].kind = d.get("kind", "")
+            spk = script.speakers.get(d["speaker"])
+            if spk and not spk.kind and d.get("kind") != "unclear":
+                spk.kind = d.get("kind", "")
         return {d["speaker"]: d["name"] for d in data.get("speaker_names", [])}
 
     def translate(self, script, lines: list[LineRequest]) -> dict[str, list[str]]:

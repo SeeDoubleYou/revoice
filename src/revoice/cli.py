@@ -16,9 +16,10 @@ import argparse
 import json
 import shutil
 import sys
+from dataclasses import fields
 from pathlib import Path
 
-from . import __version__, engines, keys
+from . import __version__, engines, keys, parts
 from .events import STEPS, Event
 from .languages import LANGUAGES, resolve
 from .options import LOUDNESS_PRESETS, Options, format_time, parse_time
@@ -43,6 +44,9 @@ def _parser() -> argparse.ArgumentParser:
                                                    "e.g. 1:02:30 or 90 (seconds)")
     p.add_argument("--length", metavar="TIME", help="how long that part is, e.g. 2:00 "
                                                     "(default: to the end)")
+    p.add_argument("--continue", dest="carry_on", action="store_true",
+                   help="dub the next part, from where the last one stopped (--length: how much), "
+                        "and join them into one film")
     p.add_argument("--quality", choices=["standard", "premium"], default="standard",
                    help="premium uses paid APIs (ElevenLabs, AudioShake) where keys are set")
     p.add_argument("-o", "--output", help="output file (default: next to the input, "
@@ -135,12 +139,27 @@ def _options(args, target: str) -> Options:
     return o
 
 
+def _next_part(path: Path, args, target: str) -> Options:
+    last = parts.latest(path.resolve(), target)
+    if last is None:
+        raise ValueError("no part of this film was dubbed yet; start with --start and --length")
+    state = parts.state_of(last)
+    if not parts.is_done(state):            # it was paused: finish it
+        known = {f.name for f in fields(Options)}
+        o = Options(**{k: v for k, v in state["options"].items() if k in known})
+        o.work_dir = str(last)
+    else:
+        o = parts.carry_on(last, parse_time(args.length))
+    print(f"Carrying on from {format_time(o.start or 0)}.", file=sys.stderr)
+    return o
+
+
 def _dub_one(path: Path, args, target: str) -> int:
     if not path.is_file():
         print(f"revoice: {path}: not found", file=sys.stderr)
         return 1
     try:
-        opts = _options(args, target)
+        opts = _next_part(path, args, target) if args.carry_on else _options(args, target)
         if opts.lipsync != "off":
             print("Lip-sync is not in this version yet; dubbing without it.", file=sys.stderr)
             opts.lipsync = "off"

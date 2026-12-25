@@ -22,13 +22,14 @@ from ..atomic import read_text, replace
 from ..events import STEPS
 from ..keys import home
 from ..languages import LANGUAGES, resolve
-from ..options import Options, format_time
+from ..options import Options, format_time, parse_time
+from .. import parts
 from ..pipeline import default_jobs_root, job_id
 from ..script import Render, Script, Utterance
 
 PAUSE_GRACE = 60            # seconds a worker gets to stop by itself after Pause
 REVIEW_IDLE = 300           # seconds a loaded voice model stays in memory between re-records
-OPTION_NAMES = {f.name for f in fields(Options)} - {"work_dir", "target_lang"}
+OPTION_NAMES = {f.name for f in fields(Options)} - {"work_dir", "target_lang", "after"}
 
 
 class UserError(Exception):
@@ -282,9 +283,18 @@ class JobManager:
                            for k, n in sorted(count.items(), key=lambda t: -t[1])],
                 "mix": int(mix.stat().st_mtime) if mix.exists() else None,
                 "edited": bool(ui.get("edited")), "uploaded": self._uploaded(st.get("input", "")),
+                "next": parts.describe(folder), "parts": self._parts(st),
                 "output_exists": Path(st.get("output", "")).is_file(),
                 "source_name": LANGUAGES[script.source_lang].name
                 if script.source_lang in LANGUAGES else None}
+
+    @staticmethod
+    def _parts(state: dict) -> int:
+        """How many parts of the film are in the file."""
+        try:
+            return 1 + len(parts.chain(state.get("options", {}).get("after")))
+        except ValueError:
+            return 1
 
     @staticmethod
     def _uploaded(path: str) -> bool:
@@ -324,6 +334,24 @@ class JobManager:
             self._enqueue({"id": job, "input": str(source), "options": opts.to_dict(),
                            "mode": "run", "redo": "prepare" if fresh else None})
         return job
+
+    def carry_on(self, job: str, length: str = "") -> str:
+        """Dub the next part of the film, and join it to this one."""
+        folder = self.folder(job)
+        with self.lock:
+            req = self._request(folder)
+            if parts.next_of(job):
+                raise UserError("The next part was already started.", 409, id=parts.next_of(job))
+            if req is None or not Path(req["input"]).is_file():
+                raise UserError("The original file has moved or was deleted. Put it back to carry on.")
+            opts = parts.carry_on(folder, parse_time(length))
+            opts.validate()
+            new = job_id(Path(req["input"]), opts.target_lang, opts.start, opts.length, opts.after)
+            opts.work_dir = str(default_jobs_root() / new)
+            Path(opts.work_dir).mkdir(parents=True, exist_ok=True)
+            self._enqueue({"id": new, "input": req["input"], "options": opts.to_dict(),
+                           "mode": "run", "redo": None})
+        return new
 
     @staticmethod
     def _check_output(out: Path, own: str | None) -> Path:
@@ -436,6 +464,9 @@ class JobManager:
 
     def delete(self, job: str) -> None:
         """Remove a dub from the app with its working files. The finished film stays."""
+        if parts.next_of(job):
+            raise UserError("A later part of the film carries on from this one. Remove that part "
+                            "first.", 409)
         with self.lock:
             live = self._live(job)
             if live and live is self.current:
@@ -599,6 +630,12 @@ class JobManager:
                                 "the dub.")
             req["options"]["work_dir"] = str(folder)
             self._enqueue({**req, "mode": "run", "redo": "mix"})
+            # The later parts are joined to this one: their file changes too.
+            while (job := parts.next_of(job)) and not self._live(job) \
+                    and parts.is_done(self.state(job)):
+                later = self._request(self.folder(job))
+                later["options"]["work_dir"] = str(self.folder(job))
+                self._enqueue({**later, "mode": "run", "redo": "mix"})
 
     # ---- shutdown ------------------------------------------------------------------------------
 

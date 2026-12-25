@@ -530,7 +530,25 @@ function donePart(job, restart) {
     return b;
   }
 
-  const sizes = [`${job.target_name} dub as the default sound`, 'original sound kept', `${job.target_name} subtitles included`];
+  function nextPart() {
+    const n = job.next || {};
+    if (n.id) {
+      return h('div.panel.stack.mid', h('h2', 'Next part'), h('p.muted.small', 'The next part of this film carries on from this one. Its file holds all parts so far.'),
+        h('div', h('a.button', { href: `#/dub/${n.id}` }, 'Open the next part')));
+    }
+    if (n.start === undefined) return null;
+    const length = h('input', { type: 'text', placeholder: 'to the end', 'aria-label': 'How much of the film', size: 10 });
+    const run = act(async () => {
+      const { id } = await post(`jobs/${job.id}/continue`, { length: length.value.trim() });
+      go(`#/dub/${id}`);
+    });
+    return h('div.panel.stack.mid', h('h2', 'Dub the next part'),
+      h('p.muted.small', `Carries on at ${n.at}, between two lines, with the same voices and services. ${span(n.left)} of the film left. `
+        + 'What is done stays as it is, and the new file holds all parts so far.'),
+      h('div.row', h('label.row', 'Length', length), h('button.primary', { onclick: run }, 'Dub the next part')));
+  }
+
+  const sizes = [job.parts > 1 ? `${job.parts} parts in one film` : null, `${job.target_name} dub as the default sound`, 'original sound kept', `${job.target_name} subtitles included`].filter(Boolean);
   return {
     el: h('div.stack',
       h('div.row.between',
@@ -553,6 +571,7 @@ function donePart(job, restart) {
         h('div.panel.stack.mid', h('h2', `Voices (${job.voices.length})`),
           h('div.voices', job.voices.map(chip)),
           h('p.muted.small', 'Click a name to change it. You can give a line another voice in Review.'))),
+      nextPart(),
       job.warnings.length ? h('details', h('summary', `Notes from this dub (${job.warnings.length})`),
         h('ul.notes', job.warnings.map((w) => h('li', w)))) : null),
     destroy: () => film?.destroy(),

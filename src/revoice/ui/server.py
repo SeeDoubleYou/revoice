@@ -455,6 +455,10 @@ class Handler(BaseHTTPRequestHandler):
             {"pause": jobs.pause, "resume": jobs.resume, "update": jobs.update_file}[action](job)
         self._json({"ok": True})
 
+    def job_continue(self, job: str) -> None:
+        b = self._body()
+        self._json({"id": self.app.jobs.carry_on(job, str(b.get("length") or ""))})
+
     def _output(self, job: str) -> Path:
         out = Path(self.app.jobs.state(job).get("output") or "missing")
         if not out.is_file():
@@ -522,6 +526,7 @@ ROUTES = [
     ("GET", _JOB, Handler.job),
     ("DELETE", _JOB, Handler.job_delete),
     ("POST", _JOB + r"/(pause|resume|update|reveal)", Handler.job_action),
+    ("POST", _JOB + r"/continue", Handler.job_continue),
     ("GET", _JOB + r"/download", Handler.download),
     ("GET", _JOB + r"/lines", Handler.lines),
     ("POST", _JOB + r"/voices", Handler.voice),

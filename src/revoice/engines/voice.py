@@ -335,6 +335,7 @@ class DialogueVoice(WorkerVoice):
     title = "Voice conversion"
     tier = "premium"
     local = False
+    casts = True
     checked = True          # a retake is a few words, not a scene
     description = "ElevenLabs dialogue in stock voices (paid), converted on this computer"
     languages = ElevenLabsVoice.languages
