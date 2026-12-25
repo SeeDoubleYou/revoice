@@ -580,7 +580,8 @@ class Job:
         """The first (most natural) candidate predicted to fit, else the shortest."""
         if not cands:
             return None
-        budget = self._room(script, u) * self.options.max_speedup
+        # A little over the next line is fine, as when it is recorded: 0.1 s is kept for a wrong guess.
+        budget = (self._room(script, u) + SPILL - 0.1) * self.options.max_speedup
         for c in cands:
             if self.predict_seconds(script, u, c) <= budget:
                 return c
