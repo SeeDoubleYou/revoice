@@ -980,7 +980,7 @@ def _cut_line(u: Utterance, pieces: list[dict]) -> list[tuple[Utterance, str]]:
         words = u.words[at:at + n]
         at += n
         start = u.start if i == 0 else max(words[0].start, out[-1][0].end)
-        end = u.end if i == len(pieces) - 1 else max(words[-1].end, start + 0.05)
+        end = max(u.end if i == len(pieces) - 1 else words[-1].end, start + 0.05)
         out.append((with_changes(u, id=f"{u.id}{chr(97 + i)}" if i else u.id, start=round(start, 3),
                                  end=round(end, 3), text=p["text"], words=words, candidates=[],
                                  flags=[]), p["who"].strip()))

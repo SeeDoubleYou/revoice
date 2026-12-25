@@ -204,6 +204,17 @@ def test_a_line_always_lasts_a_moment():
         assert 0.19 < b - a and b <= 60.001
 
 
+def test_both_halves_of_a_shared_line_last_a_moment():
+    from revoice.pipeline import _cut_line
+    from revoice.script import Utterance, Word
+    u = Utterance(id="7", start=1.0, end=2.0, speaker="S1", text="You are so. I'm",
+                  words=[Word("You", 1.0, 1.2), Word("are", 1.2, 1.4), Word("so.", 1.4, 2.0),
+                         Word("I'm", 2.0, 2.0)])
+    first, last = _cut_line(u, [{"who": "Harry", "text": "You are so."}, {"who": "Marv", "text": "I'm"}])
+    assert (first[0].start, first[0].end) == (1.0, 2.0)
+    assert last[0].start == 2.0 and last[0].end > 2.04
+
+
 def test_lines_are_cut_in_the_pause_between_them():
     import numpy as np
     from revoice import dsp
