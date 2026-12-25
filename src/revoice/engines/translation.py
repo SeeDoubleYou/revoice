@@ -57,7 +57,8 @@ evidence too: where the dialogue leaves it open, follow the person that label mo
 Return:
 1. people: everyone who speaks, by character name, or by a short description for someone without one \
 ("Pizza boy", "Van driver"). For people known from earlier parts, use exactly the same name. Say what \
-kind of person each is.
+kind of person each is. The words of a song on the soundtrack, on television or sung by someone \
+belong to a "singer", named after the song; songs are not dubbed.
 2. lines: for every line id, who says it: a name from people.
 3. splits: only lines in which more than one person speaks: the line cut into parts, each with who \
 says it. The parts together must be the exact words of the line, in the same order."""
@@ -154,8 +155,8 @@ def _list(item: dict) -> dict:
 
 _TEXT = {"type": "string"}
 _WHO_SCHEMA = _object(
-    people=_list(_object(name=_TEXT, kind={"type": "string", "enum": ["man", "woman", "boy", "girl",
-                                                                      "unclear"]})),
+    people=_list(_object(name=_TEXT, kind={"type": "string", "enum": [
+        "man", "woman", "boy", "girl", "singer", "unclear"]})),
     lines=_list(_object(id=_TEXT, who=_TEXT)),
     splits=_list(_object(id=_TEXT, parts=_list(_object(who=_TEXT, text=_TEXT)))))
 

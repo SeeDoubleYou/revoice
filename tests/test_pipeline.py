@@ -637,6 +637,20 @@ def test_lines_go_to_the_person_who_says_them(clip):
     assert all(x.voice_ref for x in s.speakers.values())
 
 
+def test_songs_that_sounded_like_speech_are_kept(clip):
+    class Casting(FakeTranslator):
+        def who_speaks(self, script):
+            return {"people": [{"name": "Kate", "kind": "woman"},
+                               {"name": "White Christmas", "kind": "singer"}],
+                    "lines": [{"id": "1", "who": "Kate"}, {"id": "2", "who": "White Christmas"}],
+                    "splits": []}
+
+    job = dub(clip, "en", source_lang="nl")
+    job, res = _run(clip, {"translator": Casting(job.ctx)})
+    first, second = job.script().utterances[:2]
+    assert second.kind == "song" and not second.render and first.render and res.dubbed == 1
+
+
 def test_a_shared_line_is_cut_at_the_words():
     from revoice.pipeline import _cut_line
     from revoice.script import Utterance, Word

@@ -543,11 +543,13 @@ class Job:
                 n += 1
             spk = script.speaker(ids[name])
             spk.name = name
-            if not spk.kind and kinds.get(name, "unclear") != "unclear":
+            if not spk.kind and kinds.get(name, "unclear") not in ("unclear", "singer"):
                 spk.kind = kinds[name]
         for u in lines:
             if who.get(u.id):
                 u.speaker = ids[who[u.id]]
+                if kinds.get(who[u.id]) == "singer" and u.kind == "speech":
+                    u.kind = "song"     # sung lines the ear for held notes did not catch
         talking = {u.speaker for u in lines}
         script.speakers = {k: s for k, s in script.speakers.items() if s.known or k in talking}
         for s in script.speakers.values():
