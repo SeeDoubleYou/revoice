@@ -731,6 +731,9 @@ class Job:
                 break
             if tempo <= self.options.max_speedup:
                 break
+            if raw_dur / self.options.max_speedup - room < SPILL:
+                tempo = self.options.max_speedup    # better a little over than cut to a stump
+                break
             # Too long: ask for a shorter line, then fall back to a faster read.
             shorter: list[str] = []
             if translator is not None and attempts < self.options.max_retranslate \
@@ -755,9 +758,6 @@ class Job:
                 if text not in u.candidates:
                     u.candidates.append(text)
                 continue
-            if raw_dur - room < 0.35:       # a word that runs on a little beats a garbled one
-                tempo = min(tempo, self.options.max_speedup)
-                break
             tempo = min(tempo, 1.3)
             if not any(f.startswith("rushed") for f in u.flags):
                 u.flags.append("rushed: spoken faster than natural to fit")
@@ -962,6 +962,7 @@ def _safe(s: str) -> str:
 
 
 LEAD = 0.2      # seconds a take needs on top of its words
+SPILL = 0.4             # seconds a line may run on into the next one: people talk over each other
 
 
 def _count_words(text: str) -> float:
