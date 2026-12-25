@@ -795,7 +795,9 @@ class Job:
         fitted_path = self.dir / "lines" / f"{_safe(u.id)}-{key}.wav"
         trimmed = self.dir / "lines" / "raw" / f"{_safe(u.id)}-{key}.trim.wav"
         media.save_audio(trimmed, raw)
-        media.time_stretch(trimmed, fitted_path, tempo)
+        aside = fitted_path.with_name(fitted_path.stem + ".part.wav")
+        media.time_stretch(trimmed, aside, tempo)
+        replace(aside, fitted_path)
         trimmed.unlink(missing_ok=True)
         dur = media.duration_of(fitted_path)
         u.flags = [f for f in u.flags if not f.startswith("overrun")]

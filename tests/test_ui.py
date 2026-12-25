@@ -370,3 +370,48 @@ def test_a_dub_without_credits_is_paused_and_says_where_to_add_them(client, clip
     client("POST", f"jobs/{job}/resume", {})
     d = client.wait(job, "done")
     assert d["credits"] is None and d["error"] is None
+
+
+@pytest.mark.parametrize("step", ["prepare", "voice", "mix"])
+def test_a_dub_goes_on_after_a_power_cut(client, clip, step):
+    """Everything stops at once, without a chance to save. A new app finds the dub and goes on."""
+    manager = client.app.jobs
+    job = _dub(client, clip)
+    folder = manager.folder(job)
+    before = {"prepare": 0, "voice": 4, "mix": 5}[step]
+    end = time.time() + 60
+    while time.time() < end:
+        try:
+            if len(json.loads((folder / "job.json").read_text())["done"]) >= before:
+                break
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.02)
+    manager.closing = True
+    if manager.current and manager.current.worker:
+        manager.current.worker.proc.kill()
+    end = time.time() + 20
+    while manager.current and time.time() < end:
+        time.sleep(0.05)
+    # What a cut leaves behind: the app never heard how it ended, and there are half files.
+    ui = json.loads((folder / "ui.json").read_text(encoding="utf-8"))
+    (folder / "ui.json").write_text(json.dumps({**ui, "status": "queued", "error": None}))
+    for sub in ("lines/raw", "audio"):
+        (folder / sub).mkdir(parents=True, exist_ok=True)
+        (folder / sub / "half.part.wav").write_bytes(b"RIFF")
+    done = json.loads((folder / "job.json").read_text())["done"] if \
+        (folder / "job.json").exists() else []
+
+    server = serve(App("secret-token", dict(ENGINES)), 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        again = Client(server)
+        d = again("GET", f"jobs/{job}")
+        assert d["status"] == ("done" if "mix" in done else "paused") and d["error"] is None
+        again("POST", f"jobs/{job}/resume", {})
+        d = again.wait(job, "done")
+        assert d["dubbed"] == 2 and probe(Path(d["output"])).of("audio")
+    finally:
+        again.app.jobs.close()
+        server.shutdown()
+        server.server_close()

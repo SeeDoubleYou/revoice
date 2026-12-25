@@ -212,3 +212,26 @@ def test_lines_are_cut_in_the_pause_between_them():
     x[int(1.9 * sr):int(2.0 * sr)] = 0          # the pause; the service says 2.2
     assert 1.9 < dsp.quiet_spot(x, sr, 2.2) < 2.0
     assert dsp.quiet_spot(x[:100], sr, 0.0) == 0.0
+
+
+def test_a_sound_file_is_whole_or_not_there(tmp_path, monkeypatch):
+    """A power cut while it is written must not leave something that looks finished."""
+    import os
+    import numpy as np
+    from revoice import atomic, media
+    steps, sync, move = [], os.fsync, os.replace
+    monkeypatch.setattr(atomic.os, "fsync", lambda fd: (steps.append("to disk"), sync(fd)))
+    monkeypatch.setattr(atomic.os, "replace", lambda a, b: (steps.append("name"), move(a, b)))
+    out = media.save_audio(tmp_path / "a.wav", np.zeros(4800, np.float32))
+    assert steps == ["to disk", "name"] and media.duration_of(out) == 0.1
+
+    def cut(cmd, **kw):
+        open(cmd[-1], "wb").write(b"RIFF")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(media, "run", cut)
+    try:
+        media.save_audio(tmp_path / "b.wav", np.zeros(4800, np.float32))
+    except KeyboardInterrupt:
+        pass
+    assert not (tmp_path / "b.wav").exists()

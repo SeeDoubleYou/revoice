@@ -62,6 +62,9 @@ cached by their inputs, so changing one line re-renders only that line.
 When a paid service runs out of credits, the dub pauses and says which one. It never goes on with another
 service. Add credits and continue: what was already paid for is kept and not asked for again.
 
+After a power cut or a crash, start the app again (`revoice ui`): the dub is listed as paused under Dubs, and
+Continue goes on from the last finished line. Only what was being made at that moment is made again.
+
 Lines that may need a listen get flags in `script.json`: `rushed` (sped up past the natural
 range), `overrun` (runs past the original line), `untranslated`.
 

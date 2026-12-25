@@ -257,7 +257,7 @@ class ClaudeTranslator(Translator):
         for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
                   "cache_read_input_tokens"):
             mine[k] = mine.get(k, 0) + (getattr(usage, k, None) or 0)
-        path.write_text(json.dumps(total, indent=1), encoding="utf-8")
+        write_text(path, json.dumps(total, indent=1))
 
     def _system_blocks(self, script) -> list[dict]:
         target = LANGUAGES[script.target_lang].name

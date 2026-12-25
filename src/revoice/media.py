@@ -15,6 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .atomic import replace
+
 SR = 48_000
 
 
@@ -136,9 +138,12 @@ def save_audio(path: str | Path, audio: np.ndarray, sr: int = SR) -> Path:
         audio = audio[:, None]
     codec = "flac" if path.suffix == ".flac" else "pcm_f32le"
     extra = ["-sample_fmt", "s32"] if codec == "flac" else []
+    # Written aside: later runs take a file that is there for a finished one.
+    aside = path.with_name(f"{path.stem}.part{path.suffix}")
     run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "f32le", "-ar", str(sr),
-          "-ac", str(audio.shape[1]), "-i", "-", "-c:a", codec, *extra, str(path)],
+          "-ac", str(audio.shape[1]), "-i", "-", "-c:a", codec, *extra, str(aside)],
          input=audio.tobytes())
+    replace(aside, path)
     return path
 
 

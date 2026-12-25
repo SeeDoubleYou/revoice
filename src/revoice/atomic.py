@@ -25,6 +25,12 @@ def _retry(fn):
 
 
 def replace(src: str | os.PathLike, dst: str | os.PathLike) -> None:
+    """Put a finished file in its place. It is on the disk itself before it gets its name, so that
+    after a power cut there is the old file or the new one, never an empty one."""
+    def to_disk():
+        with open(src, "r+b") as f:
+            os.fsync(f.fileno())
+    _retry(to_disk)
     _retry(lambda: os.replace(src, dst))
 
 

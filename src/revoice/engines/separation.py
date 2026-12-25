@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import media
+from ..atomic import write_text
 from .base import OutOfCredits, Separator, Stems, env, module_missing
 from .rest import HTTPError, download, request_json, used_up
 
@@ -99,7 +100,7 @@ class AudioShakeSeparator(Separator):
             if e.status != 404:
                 raise
             task = self._start(mix, out_dir, headers)
-        note.write_text(json.dumps({"id": task["id"]}), encoding="utf-8")
+        write_text(note, json.dumps({"id": task["id"]}))
         targets = self._wait(task["id"], headers)
         failed = [x for x in targets if x.get("status") != "completed" or not x.get("output")]
         if failed:
