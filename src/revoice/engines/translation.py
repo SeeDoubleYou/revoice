@@ -47,6 +47,19 @@ GLOSSARY_TASK = """Read the whole script above. Return:
 addresses them by name, or they introduce themselves), else an empty name. Also what kind of person \
 speaks: man, woman, boy or girl, or unclear when the dialogue leaves it open."""
 
+WHO_TASK = """The speaker labels in the script above come from software that tells voices apart by \
+sound. In busy scenes it goes wrong: people who sound alike share a label, one person has several, or \
+a quick exchange between two people is one line. Work out who really says each line, from what is \
+said, who is addressed, who answers, and what you know of this film if you recognise it. A label is \
+evidence too: where the dialogue leaves it open, follow the person that label mostly belongs to.
+Return:
+1. people: everyone who speaks, by character name, or by a short description for someone without one \
+("Pizza boy", "Van driver"). For people known from earlier parts, use exactly the same name. Say what \
+kind of person each is.
+2. lines: for every line id, who says it: a name from people.
+3. splits: only lines in which more than one person speaks: the line cut into parts, each with who \
+says it. The parts together must be the exact words of the line, in the same order."""
+
 CHUNK_TASK = """Translate these lines into {target}. For each line give 3 candidates: the most \
 natural translation that fits the budget, a shorter one, and a still shorter one that keeps the \
 essential meaning. All three must be complete, speakable lines.
@@ -127,6 +140,22 @@ _GLOSSARY_SCHEMA = {
     "required": ["glossary", "address", "speaker_names"],
     "additionalProperties": False,
 }
+
+def _object(**properties) -> dict:
+    return {"type": "object", "properties": properties, "required": list(properties),
+            "additionalProperties": False}
+
+
+def _list(item: dict) -> dict:
+    return {"type": "array", "items": item}
+
+
+_TEXT = {"type": "string"}
+_WHO_SCHEMA = _object(
+    people=_list(_object(name=_TEXT, kind={"type": "string", "enum": ["man", "woman", "boy", "girl",
+                                                                      "unclear"]})),
+    lines=_list(_object(id=_TEXT, who=_TEXT)),
+    splits=_list(_object(id=_TEXT, parts=_list(_object(who=_TEXT, text=_TEXT)))))
 
 _SHORTER_SCHEMA = {
     "type": "object",
@@ -225,6 +254,9 @@ class ClaudeTranslator(Translator):
                      + notes,
              "cache_control": {"type": "ephemeral"}},
         ]
+
+    def who_speaks(self, script) -> dict:
+        return self._ask(WHO_TASK, _WHO_SCHEMA, script)
 
     def name_speakers(self, script) -> dict[str, str]:
         target = LANGUAGES[script.target_lang].name

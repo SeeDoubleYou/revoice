@@ -45,7 +45,7 @@ web page can't see where a file lives. Dubs started on the command line show up 
 |---|---|---|---|
 | 1. Separate | Split voices from music and effects | Demucs `htdemucs_ft` | AudioShake dialogue / music+FX |
 | 2. Listen | Transcribe with word timings; tell voices apart | Whisper large-v3 (faster-whisper) + pyannote community-1 | ElevenLabs Scribe (speakers included) |
-| 3. Translate | Whole-film context, subtitles as hints, 3 candidates per line at different lengths | Claude (or a local model through Ollama) | Claude |
+| 3. Translate | Checks who says each line; whole-film context, subtitles as hints, 3 candidates per line at different lengths | Claude (or a local model through Ollama) | Claude |
 | 4. Voice | Clone each character from their cleanest speech; a sample in the new language first, so the accent stays behind. Takes that came out unclear are recorded again | VoxCPM2 (or Chatterbox on a smaller card) | ElevenLabs dialogue: whole scenes played as one conversation by stock voices, then given the characters' own voices on this computer (needs Chatterbox); only text is sent |
 | 5. Fit | Pick the candidate that fits; if a line still runs long, ask for a shorter one, then speed up at most ~20 % (formant-preserving) | | |
 | 6. Mix | Mute the original voice under each line, place the dub at the original level and stereo position, keep songs and other sounds, match the original loudness, mux | ffmpeg | |

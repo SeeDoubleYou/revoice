@@ -84,6 +84,7 @@ class Script:
     speakers: dict[str, Speaker] = field(default_factory=dict)
     glossary: dict[str, str] = field(default_factory=dict)  # names and terms kept consistent
     address: list[str] = field(default_factory=list)        # who says "je" to whom, and who "u"
+    cast: bool = False                         # who says what was checked against the dialogue
     before: list[str] = field(default_factory=list)         # the last lines of the part before
 
     # ---- queries -------------------------------------------------------------------------------

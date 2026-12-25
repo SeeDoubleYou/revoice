@@ -443,6 +443,16 @@ class Job:
                                    self.state.get("subtitles", {}).items()})
         tr = self._engine("translator", "translate")
         self.progress.emit("translate", 0.02, f"using {tr.name}")
+        if not script.cast:
+            try:
+                answer = tr.who_speaks(script)
+                if answer:
+                    self._recast(script, answer)
+                    script.cast = True
+                    script.save(self.script_path)
+            except Exception as e:
+                script = self.script()
+                self._warn("translate", f"could not check who says what: {e}")
         try:
             names = tr.name_speakers(script)
         except Exception as e:  # naming is a nicety; never fail the run on it
@@ -450,7 +460,7 @@ class Job:
             self._warn("translate", f"could not name characters: {e}")
         for spk_id, name in names.items():
             spk = script.speakers.get(spk_id)
-            if spk is None or not name or (spk.known and not spk.name.startswith("Speaker ")):
+            if spk is None or not name or not spk.name.startswith("Speaker "):
                 continue
             same = next((s for s in script.speakers.values() if s.known and s.name == name), None)
             if same and not spk.known:          # an old friend who was not recognised by voice
@@ -477,6 +487,54 @@ class Job:
                                   if isinstance(tr, engines.SubtitleHintTranslator) else
                                   f"The translator ({tr.name}) returned no lines; try again."))
         self._translator = tr
+
+    def _recast(self, script: Script, answer: dict) -> None:
+        """Give every line to the person who says it, and cut lines two people share."""
+        splits = {str(s["id"]): s["parts"] for s in answer.get("splits", [])}
+        who = {str(x["id"]): x["who"].strip() for x in answer.get("lines", [])}
+        lines: list[Utterance] = []
+        for u in script.utterances:
+            pieces = _cut_line(u, splits.get(u.id, []))
+            for piece, name in pieces or [(u, who.get(u.id, ""))]:
+                who[piece.id] = name
+                lines.append(piece)
+            if pieces:
+                hint = self.state.get("subtitles", {}).get(self.options.target_lang)
+                cues = read_srt(Path(hint)) if hint else []
+                for piece, _ in pieces:
+                    piece.hint = overlapping_text(cues, piece.start, piece.end) or None
+        script.utterances = lines
+        # Each person keeps the label that most of their lines had, if nobody else has more of it.
+        share: dict[tuple[str, str], float] = {}
+        for u in lines:
+            if who.get(u.id):
+                k = (who[u.id], u.speaker)
+                share[k] = share.get(k, 0.0) + u.duration
+        ids = {s.name: s.id for s in script.speakers.values() if s.known}
+        for (name, label), _ in sorted(share.items(), key=lambda x: -x[1]):
+            if name not in ids and label not in ids.values() and \
+                    not script.speakers[label].known:
+                ids[name] = label
+        kinds = {p["name"].strip(): p["kind"] for p in answer.get("people", [])}
+        n = 0
+        for name in dict.fromkeys(name for name, _ in share):
+            while name not in ids:
+                if f"speaker_{n}" not in script.speakers:
+                    ids[name] = f"speaker_{n}"
+                n += 1
+            spk = script.speaker(ids[name])
+            spk.name = name
+            if not spk.kind and kinds.get(name, "unclear") != "unclear":
+                spk.kind = kinds[name]
+        for u in lines:
+            if who.get(u.id):
+                u.speaker = ids[who[u.id]]
+        talking = {u.speaker for u in lines}
+        script.speakers = {k: s for k, s in script.speakers.items() if s.known or k in talking}
+        for s in script.speakers.values():
+            if not s.known:             # the samples were made of the wrong lines
+                s.voice_ref, s.voice_ref_seconds = None, 0.0
+        self._build_voice_refs(script, Path(self.state["stems"]["dialogue"]))
 
     def _line_request(self, script: Script, u: Utterance) -> engines.LineRequest:
         name = script.speakers[u.speaker].name if u.speaker in script.speakers else u.speaker
@@ -874,6 +932,24 @@ class Job:
 
 
 # ---- helpers -----------------------------------------------------------------------------------
+
+
+def _cut_line(u: Utterance, pieces: list[dict]) -> list[tuple[Utterance, str]]:
+    """A line two people share, cut where the word timings say. Empty when the words differ."""
+    counts = [len(p["text"].split()) for p in pieces]
+    if len(pieces) < 2 or not all(counts) or sum(counts) != len(u.words) or \
+            " ".join(p["text"] for p in pieces).split() != u.text.split():
+        return []
+    out, at = [], 0
+    for i, (p, n) in enumerate(zip(pieces, counts)):
+        words = u.words[at:at + n]
+        at += n
+        start = u.start if i == 0 else max(words[0].start, out[-1][0].end)
+        end = u.end if i == len(pieces) - 1 else max(words[-1].end, start + 0.05)
+        out.append((with_changes(u, id=f"{u.id}{chr(97 + i)}" if i else u.id, start=round(start, 3),
+                                 end=round(end, 3), text=p["text"], words=words, candidates=[],
+                                 flags=[]), p["who"].strip()))
+    return out
 
 
 def _dub_cues(script: Script) -> list[Cue]:

@@ -121,6 +121,11 @@ class LineRequest:
 
 
 class Translator(Engine):
+    def who_speaks(self, script) -> dict | None:
+        """Check who says each line, from what is said: {"people": [{"name", "kind"}], "lines":
+        [{"id", "who"}], "splits": [{"id", "parts": [{"who", "text"}]}]}. None: can't tell."""
+        return None
+
     def translate(self, script: "Script", lines: list[LineRequest]) -> dict[str, list[str]]:
         """Candidate translations per line id, best first; several lengths where possible."""
         raise NotImplementedError

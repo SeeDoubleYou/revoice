@@ -356,6 +356,7 @@ def test_unclear_takes_are_recorded_again_and_the_clearest_is_kept(clip, vox, mo
 class _Msg:
     def __init__(self, payload):
         self.stop_reason = "end_turn"
+        self.usage = type("U", (), {"input_tokens": 10, "output_tokens": 5})()
         self.content = [type("B", (), {"type": "text", "text": json.dumps(payload)})()]
 
     def __enter__(self):
@@ -381,6 +382,9 @@ class _FakeClaude:
         if "glossary" in schema["properties"]:
             return _Msg({"glossary": [{"term": "Parijs", "translation": "Paris"}],
                          "address": [], "speaker_names": [{"speaker": "S1", "name": "Kevin"}]})
+        if "splits" in schema["properties"]:
+            return _Msg({"people": [{"name": "Kate", "kind": "woman"}],
+                         "lines": [{"id": "1", "who": "Kate"}], "splits": []})
         if "lines" in schema["properties"]:
             import re
             ids = re.findall(r"- id (\S+) \|", task)
@@ -401,11 +405,13 @@ def test_claude_translator_request_shape(clip, monkeypatch):
     assert first["fallbacks"] == "default"
     assert first["system"][1]["cache_control"] == {"type": "ephemeral"}
     assert "Waar is iedereen gebleven?" in first["system"][1]["text"]
-    chunk = fake.calls[1]["messages"][0]["content"]
+    chunk = fake.calls[2]["messages"][0]["content"]     # after who says what, and the names
     assert "subtitle hint: Where did everyone go?" in chunk
-    assert "Parijs -> Paris" in fake.calls[1]["system"][1]["text"]
+    assert "Parijs -> Paris" in fake.calls[2]["system"][1]["text"]
     script = job.script()
-    assert script.speakers["S1"].name == "Kevin"
+    assert script.speaker(script.utterances[0].speaker).name == "Kate"
+    used = json.loads((job.dir / "usage.json").read_text())["claude"]
+    assert used["requests"] == len(fake.calls) and used["input_tokens"] == 10 * len(fake.calls)
     assert all(u.translation for u in script.speech())
 
 
@@ -594,6 +600,53 @@ def test_a_film_in_parts_becomes_one_film(clip):
     assert two.known and two.name == one.name == "Kevin"
     with pytest.raises(ValueError, match="to the end"):
         _next(second, clip)
+
+
+def test_lines_go_to_the_person_who_says_them(clip):
+    class Timed(engines.SubtitleTranscriber):
+        def transcribe(self, dialogue, language):
+            heard = super().transcribe(dialogue, language)
+            for s in heard.segments:
+                words = s.text.split()
+                step = (s.end - s.start) / len(words)
+                s.words = [(w, s.start + i * step, s.start + (i + 1) * step)
+                           for i, w in enumerate(words)]
+            return heard
+
+    class Casting(FakeTranslator):
+        def who_speaks(self, script):
+            assert [u.id for u in script.utterances] == ["1", "2", "3"]
+            return {"people": [{"name": "Kate", "kind": "woman"}, {"name": "Peter", "kind": "man"}],
+                    "lines": [{"id": "1", "who": "Kate"}, {"id": "2", "who": "Kate"},
+                              {"id": "3", "who": "Kate"}],
+                    "splits": [{"id": "2", "parts": [{"who": "Peter", "text": "Ik denk dat"},
+                                                     {"who": "Kate", "text": "ze naar Parijs zijn."}]},
+                               {"id": "1", "parts": [{"who": "Peter", "text": "Iets"},
+                                                     {"who": "Kate", "text": "heel anders."}]}]}
+
+    job = dub(clip, "en", source_lang="nl")
+    job, _ = _run(clip, {"translator": Casting(job.ctx), "transcriber": Timed(
+        job.ctx, clip.with_name("clip.nl.srt"))})
+    s = job.script()
+    who = {u.id: s.speakers[u.speaker].name for u in s.utterances}
+    assert who == {"1": "Kate", "2": "Peter", "2b": "Kate", "3": "Kate"}
+    a, b = s.utterances[1:3]
+    assert a.end <= b.start and b.end == 5.5
+    assert {x.name: x.kind for x in s.speakers.values()}.items() <= {"Kate": "woman",
+                                                                     "Peter": "man"}.items()
+    assert all(x.voice_ref for x in s.speakers.values())
+
+
+def test_a_shared_line_is_cut_at_the_words():
+    from revoice.pipeline import _cut_line
+    from revoice.script import Utterance, Word
+    u = Utterance("7", 1.0, 3.0, "s", "Adapter thing? No, I didn't.",
+                  [Word(w, 1 + i * 0.4, 1.3 + i * 0.4) for i, w in enumerate(
+                      "Adapter thing? No, I didn't.".split())])
+    cut = _cut_line(u, [{"who": "Peter", "text": "Adapter thing?"}, {"who": "Kate", "text": "No, I didn't."}])
+    assert [(x.id, x.text, x.start, x.end, n) for x, n in cut] == [
+        ("7", "Adapter thing?", 1.0, 1.7, "Peter"), ("7b", "No, I didn't.", 1.8, 3.0, "Kate")]
+    assert _cut_line(u, [{"who": "Peter", "text": "Adapter?"}, {"who": "Kate", "text": "No."}]) == []
 
 
 def test_known_characters_are_recognised_by_their_sample():
