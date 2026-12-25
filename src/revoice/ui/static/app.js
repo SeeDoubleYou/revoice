@@ -44,7 +44,12 @@ function startScreen() {
   const langSelect = h('select.big', {
     id: 'lang', onchange: () => { to = langSelect.value; remember('to', to); refresh(); },
   });
-  const qualityBox = h('fieldset');
+  const servicesBox = h('fieldset.services');
+  /** The service a step uses: the person's own pick while it works, else the one ReVoice suggests. */
+  const picked = (s) => {
+    const ready = (name) => s.options.find((o) => o.name === name && !o.problem);
+    return ready(recall(`use-${s.stage}`)) || ready(s.default);
+  };
   const setupBox = h('div');
   const button = h('button.primary.big', { onclick: act(() => start(false)) }, 'Dub');
   const under = h('p.muted.small');
@@ -138,33 +143,30 @@ function startScreen() {
       langSelect.value = to;
       fill(from, h('option', { value: '' }, 'Detect automatically'), system.languages.map(option));
     }
-    const quality = recall('quality') === 'premium' ? 'premium' : 'standard';
-    const plan = system.plan[quality];
-    const card = (value, title, text) => h('label.choice',
-      h('input', {
-        type: 'radio', name: 'quality', value, checked: quality === value,
-        onchange: () => { remember('quality', value); paint(); },
-      }), h('b', title), h('span', text));
-    const focused = qualityBox.contains(document.activeElement);
-    fill(qualityBox, h('legend', 'Quality'), h('div.choices',
-      card('standard', 'Standard', system.plan.standard.paid
-        ? 'Local engines where they are installed, paid services for the rest.'
-        : `Voices are made on this computer, at no cost per film.${
-          system.plan.standard.engines.translator === 'claude' ? ' Translating uses your Claude account.' : ''}`),
-      card('premium', 'Premium', 'Paid voice and sound services for the closest match, billed to '
-        + 'your own accounts.')));
-    if (focused) qualityBox.querySelector('input:checked').focus();
+    const chosen = {};
+    for (const s of system.services) chosen[s.stage] = picked(s);
+    const focused = servicesBox.contains(document.activeElement) && document.activeElement.name;
+    fill(servicesBox, h('legend', 'Who does what'), system.services.map((s) => h('div.service',
+      { role: 'radiogroup', 'aria-label': s.label }, h('div.service-name', s.label),
+      h('div.switch', s.options.map((o) => h('label', { className: o.problem ? 'off' : '' },
+        h('input', {
+          type: 'radio', name: s.stage, value: o.name, checked: chosen[s.stage] === o, disabled: Boolean(o.problem),
+          onchange: () => { remember(`use-${s.stage}`, o.name); paint(); },
+        }), h('b', o.title), h('span', o.problem || o.about)))))),
+    system.services.some((s) => s.options.some((o) => o.problem))
+      ? h('p.muted.small', 'Add keys and install engines in ', h('a', { href: '#/settings' }, 'Settings'), '.') : null);
+    if (focused) servicesBox.querySelector(`input[name="${focused}"]:checked`)?.focus();
 
     const needs = [];
     if (!system.ffmpeg) {
       needs.push(['ffmpeg is missing. ReVoice needs it to read and write video. ',
         h('a', { href: 'https://ffmpeg.org/download.html', target: '_blank', rel: 'noopener' }, 'Get ffmpeg')]);
     }
-    if (plan.missing.includes('voice')) needs.push('No voice engine is installed yet, so there is nothing to speak the new lines.');
+    if (!chosen.voice) needs.push('No voice engine is installed yet, so there is nothing to speak the new lines.');
     // Without a translator the subtitles are the translation, so there must be some.
     // A file whose language can't be told is taken at the person's word.
     const usable = subs && (!subs.code || subs.code === to);
-    const stuck = file && plan.engines.translator === 'hints' && !file.hints && !usable;
+    const stuck = file && chosen.translator?.name === 'hints' && !file.hints && !usable;
     if (stuck) {
       const why = subs ? `${subs.name} is in ${subs.language}, so it still has to be translated into ${langName()}.`
         : `This film still has to be translated into ${langName()}.`;
@@ -173,7 +175,7 @@ function startScreen() {
         h('button', { onclick: chooseSubs }, 'Choose .srt file')]);
     }
     const settings = h('a', { href: '#/settings' }, 'Set this up');
-    const notes = [...needs, ...plan.notes.filter((n) => !(stuck && n.startsWith('Subtitles are used')))];
+    const notes = [...needs, ...Object.values(chosen).flatMap((o) => o?.notes || []).filter((n) => !(stuck && n.startsWith('Subtitles are used')))];
     fill(setupBox, notes.length ? h('ul.notes', notes.map((n) => h('li', n)),
       h('li', settings)) : null);
     setupBox.hidden = !notes.length;
@@ -181,7 +183,9 @@ function startScreen() {
     partBox.hidden = !file;
     button.disabled = !file || copying || needs.length > 0 || !partError.hidden;
     button.textContent = `Dub into ${langName()}`;
-    const takes = file && plan.pace ? `About ${span(file.dubbed * plan.pace)} · ` : '';
+    const rates = system.paces.filter((p) => system.services.every((s) => p.engines[s.stage] === chosen[s.stage]?.name))
+      .map((p) => p.pace).sort((a, b) => a - b);
+    const takes = file && rates.length ? `About ${span(file.dubbed * rates[rates.length >> 1])} · ` : '';
     under.textContent = copying ? 'You can dub once the film is copied'
       : !file ? 'Choose a video first'
         : needs.length ? 'Not ready yet: see the note above the button'
@@ -221,7 +225,7 @@ function startScreen() {
 
   async function start(fresh) {
     const options = {
-      quality: recall('quality') === 'premium' ? 'premium' : 'standard',
+      ...Object.fromEntries(system.services.filter(picked).map((s) => [s.stage, picked(s).name])),
       source_lang: from.value, loudness: loudness.value, output: output.value.trim(),
       subs: subs ? [subs.path] : [], start: startAt.value.trim(), length: length.value.trim(),
     };
@@ -299,7 +303,7 @@ function startScreen() {
     h('div', h('h1', 'Dub a video'), h('p.muted', 'Pick a file and a language. ReVoice keeps every '
       + 'actor’s own voice and writes a new file next to the original.')),
     fileBox, partBox, h('div.stack.tight', h('label', { htmlFor: 'lang' }, 'Dub into'), langSelect),
-    qualityBox, setupBox, button, under, advanced);
+    servicesBox, setupBox, button, under, advanced);
   button.disabled = true;
   refresh();
   return {
@@ -759,17 +763,15 @@ function jobsScreen() {
 function settingsScreen() {
   const voice = h('div.stack.mid');
   const keysBox = h('div.stack');
-  const engines = h('div');
   let last = '';
   const stop = poll(async () => {
     const s = await loadSystem(recall('to') || 'nl');
-    const key = JSON.stringify([s.setup, s.voices, s.voice_offer, s.keys, s.plan]);
+    const key = JSON.stringify([s.setup, s.voices, s.voice_offer, s.keys]);
     if (key === last) return;
     const typing = keysBox.contains(document.activeElement) && document.activeElement.value;
     last = key;
     paintVoice(s);
     if (!typing) paintKeys(s);
-    paintEngines(s);
   }, 2000);
 
   function paintVoice(s) {
@@ -779,7 +781,7 @@ function settingsScreen() {
         : [s.voices.length ? h('p.good', `✓ Installed: ${s.voices.join(' and ')}.`) : null,
           s.voice_offer ? [h('p.muted', s.voices.length
             ? `${s.voice_offer.title} is the better voice engine for this computer. It is free, and a download of about 8 GB.`
-            : `Standard quality needs a free voice engine, ${s.voice_offer.title}. It is a large download of several gigabytes, and works best with an NVIDIA graphics card.`),
+            : `To make voices on this computer, ReVoice needs a free voice engine, ${s.voice_offer.title}. It is a large download of several gigabytes, and works best with an NVIDIA graphics card.`),
             s.setup.error ? h('p.bad', `Installing failed: ${s.setup.error}`) : null,
             h('div', h('button.primary', { onclick: act(async () => { await post('setup/voice'); }) }, 'Install the voice engine'))] : null]);
   }
@@ -789,8 +791,8 @@ function settingsScreen() {
     HF_TOKEN: [['Free. Gives every character their own voice. First ',
       link('https://huggingface.co/pyannote/speaker-diarization-community-1', 'accept the terms of pyannote community-1'),
       ', then make a token of the type Read. '], 'https://huggingface.co/settings/tokens'],
-    ELEVENLABS_API_KEY: ['Paid. Voices and speech recognition for Premium. ', 'https://elevenlabs.io/app/settings/api-keys'],
-    AUDIOSHAKE_API_KEY: ['Paid. Cleaner split of voices, music and effects for Premium. ', 'https://www.audioshake.ai', 'Go to AudioShake'],
+    ELEVENLABS_API_KEY: ['Paid. Makes voices, and listens to the film. Voices you dub with it are sent to them. ', 'https://elevenlabs.io/app/settings/api-keys'],
+    AUDIOSHAKE_API_KEY: ['Paid. Cleaner split of voices, music and effects. ', 'https://www.audioshake.ai', 'Go to AudioShake'],
   };
   function paintKeys(s) {
     fill(keysBox, h('div', h('h2', 'Services'), h('p.muted.small', 'Keys are stored on this computer only, readable by you alone.')),
@@ -815,14 +817,8 @@ function settingsScreen() {
           k.source === 'environment' ? h('div.muted.small', `Set outside ReVoice, as ${k.name}.`) : null);
       }));
   }
-  function paintEngines(s) {
-    const names = { separator: 'Split sound', transcriber: 'Listen', diarizer: 'Tell voices apart', translator: 'Translate', voice: 'Voices' };
-    fill(engines, h('details', h('summary', 'What each quality uses now'), h('div.grid',
-      ['standard', 'premium'].map((k) => h('div', h('b', k === 'standard' ? 'Standard' : 'Premium'),
-        Object.entries(names).map(([stage, label]) => h('div.small', h('span.muted', `${label}: `), s.plan[k].engines[stage] || 'nothing installed')))))));
-  }
   return {
-    el: h('div.stack.narrow', h('h1', 'Settings'), h('div.panel', voice), h('div.panel', keysBox), engines),
+    el: h('div.stack.narrow', h('h1', 'Settings'), h('div.panel', voice), h('div.panel', keysBox)),
     destroy: stop,
   };
 }

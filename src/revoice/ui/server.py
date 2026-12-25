@@ -47,6 +47,27 @@ FALLBACKS = {
 }
 
 
+# The steps where the person picks who does the work. Telling voices apart comes with the listening.
+SERVICES = {"separator": "Split voices from music", "transcriber": "Listen to the film",
+            "translator": "Translate", "voice": "Speak the new lines"}
+SERVICE_NAMES = {
+    "demucs": ("Demucs", "On this computer"),
+    "audioshake": ("AudioShake", "Paid, online"),
+    "none": ("No splitting", "Quieter original instead"),
+    "faster-whisper": ("Whisper", "On this computer"),
+    "scribe": ("ElevenLabs Scribe", "Paid, online"),
+    "subtitles": ("Subtitles", "Read instead of listening"),
+    "claude": ("Claude", "Your Claude account"),
+    "ollama": ("Ollama", "On this computer"),
+    "hints": ("Subtitles", "Used word for word"),
+    "voxcpm": ("VoxCPM2", "On this computer"),
+    "chatterbox": ("Chatterbox", "On this computer"),
+    "elevenlabs": ("ElevenLabs", "Paid, the voices are sent to them"),
+}
+SERVICE_KEYS = {"audioshake": "AUDIOSHAKE_API_KEY", "scribe": "ELEVENLABS_API_KEY",
+                "claude": "ANTHROPIC_API_KEY", "elevenlabs": "ELEVENLABS_API_KEY"}
+
+
 class App:
     """Shared state behind the request handlers."""
 
@@ -67,28 +88,43 @@ class App:
                               capture_output=True, text=True)
         self.device = (proc.stdout.strip().splitlines() or ["cpu"])[-1]
 
-    def plan(self, lang: str) -> dict:
-        """Per quality: can it run, with which engines, and what would be lost."""
-        out = {}
-        for quality in ("standard", "premium"):
-            chosen, notes, missing = {}, [], []
-            for stage in engines.STAGES:
-                want = self.defaults.get(stage, "auto")
-                try:
-                    cls, _ = engines.choose(stage, want, quality,
-                                            lang if stage == "voice" else None)
-                except engines.EngineUnavailable:
-                    missing.append(stage)
+    def services(self, lang: str) -> list[dict]:
+        """The steps with a choice, and for each the services that can do it. A step fixed with
+        `revoice ui --engine` has that one only."""
+        alone = self._default("diarizer", lang)
+        out = []
+        for stage, label in SERVICES.items():
+            default, fixed = self._default(stage, lang), self.defaults.get(stage, "auto") != "auto"
+            options = []
+            for cls in engines.STAGES[stage]:
+                # The makeshift ones are only shown when there is nothing better.
+                if cls is not default and (fixed or cls.tier == "fallback"):
                     continue
-                chosen[stage] = cls.name
-                if stage == "diarizer" and chosen.get("transcriber") == "scribe":
-                    continue                # Scribe already tells voices apart
-                if cls.tier == "fallback" and want == "auto":
-                    notes.append(FALLBACKS[stage])
-            paid = any(chosen.get(s) in ("elevenlabs", "audioshake", "scribe") for s in chosen)
-            out[quality] = {"ready": not missing, "engines": chosen, "notes": notes,
-                            "missing": missing, "paid": paid, "pace": self.jobs.pace(quality)}
+                key = SERVICE_KEYS.get(cls.name)
+                problem = cls.check(None)
+                if problem and key:
+                    problem = "Needs a key"
+                elif problem:
+                    problem = "Not installed"
+                elif stage == "voice" and not cls.supports(lang):
+                    problem = f"Does not speak {LANGUAGES[lang].name}"
+                notes = [FALLBACKS[stage]] if cls.tier == "fallback" and not fixed else []
+                if stage == "transcriber" and cls.name != "scribe" and alone and \
+                        alone.tier == "fallback" and "diarizer" not in self.defaults:
+                    notes.append(FALLBACKS["diarizer"])     # Scribe tells voices apart by itself
+                title, about = SERVICE_NAMES.get(cls.name, (cls.name, cls.description))
+                options.append({"name": cls.name, "title": title, "about": about,
+                                "problem": problem, "notes": notes})
+            out.append({"stage": stage, "label": label, "options": options,
+                        "default": default.name if default else None})
         return out
+
+    def _default(self, stage: str, lang: str) -> type[engines.Engine] | None:
+        try:
+            return engines.choose(stage, self.defaults.get(stage, "auto"), "standard",
+                                  lang if stage == "voice" else None)[0]
+        except engines.EngineUnavailable:
+            return None
 
     def system(self, lang: str) -> dict:
         try:
@@ -97,7 +133,8 @@ class App:
         except media.MediaError:
             ffmpeg = False
         return {"version": __version__, "ffmpeg": ffmpeg, "device": self.device,
-                "plan": self.plan(lang), "keys": keys.status(), "setup": self.setup,
+                "services": self.services(lang), "paces": self.jobs.paces(),
+                "keys": keys.status(), "setup": self.setup,
                 "voices": [e.title for e in (engines.VoxCPMVoice, engines.ChatterboxVoice)
                            if e.check() is None],
                 "voice_offer": self.voice_offer(),

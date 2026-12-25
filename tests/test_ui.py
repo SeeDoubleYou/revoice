@@ -291,3 +291,32 @@ def test_a_dub_that_just_ended_never_looks_paused(client, clip, monkeypatch):
 
     monkeypatch.setattr(jobs_mod, "_read_json", read)
     assert manager.summary(job)["status"] in ("running", "failed")
+
+
+def test_each_step_has_its_own_choice_of_service(monkeypatch):
+    from revoice import engines
+    for k in ("ELEVENLABS_API_KEY", "AUDIOSHAKE_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    ready = classmethod(lambda c, ctx=None: None)
+    for cls in (engines.VoxCPMVoice, engines.ChatterboxVoice):
+        monkeypatch.setattr(cls, "check", ready)
+    app = App("t")
+    steps = {s["stage"]: s for s in app.services("nl")}
+    assert list(steps) == ["separator", "transcriber", "translator", "voice"]
+    voice = {o["name"]: o for o in steps["voice"]["options"]}
+    assert steps["voice"]["default"] == "voxcpm" and voice["voxcpm"]["problem"] is None
+    assert voice["elevenlabs"]["problem"] == "Needs a key" and "placeholder" not in voice
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "k")
+    steps = {s["stage"]: s for s in app.services("nl")}
+    assert steps["voice"]["default"] == "voxcpm"        # a key alone sends no voices anywhere
+    assert {o["name"]: o["problem"] for o in steps["voice"]["options"]}["elevenlabs"] is None
+    app.jobs.close()
+
+
+def test_the_picked_services_do_the_work(client, clip):
+    steps = {s["stage"]: s for s in client("GET", "system?to=en")["services"]}
+    assert [o["name"] for o in steps["voice"]["options"]] == ["placeholder"]    # fixed by --engine
+    client.app.jobs.defaults["voice"] = "elevenlabs"
+    job = _dub(client, clip, options={k: s["default"] for k, s in steps.items()})
+    client.wait(job, "done")
+    assert client.app.jobs.state(job)["engines"]["voice"] == "placeholder"

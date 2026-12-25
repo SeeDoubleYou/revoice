@@ -41,7 +41,7 @@ web page can't see where a file lives. Dubs started on the command line show up 
 
 ## How it works
 
-| Step | What happens | Standard (your computer) | Premium (paid APIs) |
+| Step | What happens | On your computer | Paid, online |
 |---|---|---|---|
 | 1. Separate | Split voices from music and effects | Demucs `htdemucs_ft` | AudioShake dialogue / music+FX |
 | 2. Listen | Transcribe with word timings; tell voices apart | Whisper large-v3 (faster-whisper) + pyannote community-1 | ElevenLabs Scribe (speakers included) |
@@ -49,6 +49,10 @@ web page can't see where a file lives. Dubs started on the command line show up 
 | 4. Voice | Clone each character from their cleanest speech; a sample in the new language first, so the accent stays behind. Takes that came out unclear are recorded again | VoxCPM2 (or Chatterbox on a smaller card) | ElevenLabs v4 |
 | 5. Fit | Pick the candidate that fits; if a line still runs long, ask for a shorter one, then speed up at most ~20 % (formant-preserving) | | |
 | 6. Mix | Mute the original voice under each line, place the dub at the original level and stereo position, keep songs and other sounds, match the original loudness, mux | ffmpeg | |
+
+In the app you pick the service for each step yourself. It starts with the ones on your computer, and
+remembers what you chose. On the command line `--engine STAGE=NAME` does the same, and
+`--quality premium` picks the paid service for every step that has one.
 
 Everything a step makes is saved in a job folder (`~/.revoice/jobs/...`), including
 `script.json`: every line with speaker, timings, source text, subtitle hint, candidates, chosen
@@ -63,7 +67,7 @@ range), `overrun` (runs past the original line), `untranslated`.
 Needs Python 3.10+ and [ffmpeg](https://ffmpeg.org/download.html) on the PATH (Windows:
 `winget install ffmpeg`, macOS: `brew install ffmpeg`, Linux: your package manager).
 
-**With an NVIDIA GPU (the standard setup):**
+**With an NVIDIA GPU:**
 
 ```bash
 pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
@@ -77,7 +81,7 @@ pyannote's model is gated: accept its terms at
 token from <https://huggingface.co/settings/tokens>. Without it,
 everyone in the film gets one voice.
 
-**Without a GPU (premium engines only):**
+**Without a GPU (paid services only):**
 
 ```bash
 pip install "revoice[premium] @ git+https://github.com/SeeDoubleYou/revoice"

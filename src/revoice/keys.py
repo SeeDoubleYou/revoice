@@ -12,8 +12,8 @@ from .atomic import replace
 KEYS = {
     "ANTHROPIC_API_KEY": "Claude (translation)",
     "HF_TOKEN": "Hugging Face (telling voices apart)",
-    "ELEVENLABS_API_KEY": "ElevenLabs (Premium voices)",
-    "AUDIOSHAKE_API_KEY": "AudioShake (Premium sound separation)",
+    "ELEVENLABS_API_KEY": "ElevenLabs (voices and listening)",
+    "AUDIOSHAKE_API_KEY": "AudioShake (sound separation)",
 }
 _from_file: set[str] = set()        # names this process took from the file, not the environment
 

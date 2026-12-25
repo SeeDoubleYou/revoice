@@ -73,13 +73,18 @@ legend { padding: 0; margin-bottom: 8px; font-size: 14px; font-weight: 600; }
 .drop { border: 1.5px dashed var(--edge); border-radius: 16px; padding: 28px 20px; background: #151820; }
 .drop.empty { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .drop.over { border-color: var(--accent); background: #1c1a14; }
-.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 10px; }
-.choice { position: relative; display: block; background: var(--panel); border: 2px solid var(--line); border-radius: 12px; padding: 14px 16px; cursor: pointer; font-weight: 400; }
-.choice:has(input:checked) { border-color: var(--accent); }
-.choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-.choice input { position: absolute; opacity: 0; }
-.choice b, .choice span { display: block; }
-.choice span { font-size: 13px; color: var(--muted); }
+.service + .service { margin-top: 14px; }
+.service-name { font-size: 14px; color: var(--muted); margin-bottom: 6px; }
+.switch { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.switch label { position: relative; padding: 8px 12px; border: 1px solid transparent; border-radius: 9px; cursor: pointer; font-weight: 400; }
+.switch label:has(input:checked) { background: var(--raised); border-color: var(--accent); }
+.switch label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.switch label.off { cursor: default; }
+.switch label.off b { color: var(--muted); }
+.switch input { position: absolute; opacity: 0; }
+.switch b, .switch span { display: block; }
+.switch span { font-size: 13px; color: var(--muted); }
+@media (max-width: 480px) { .switch { grid-auto-flow: row; } }
 .notes { margin: 0; padding: 14px 16px 14px 34px; background: #1c1a14; border-radius: 12px; font-size: 14px; }
 details summary { cursor: pointer; color: var(--muted); font-size: 14px; min-height: 44px; display: flex; align-items: center; }
 details summary::before { content: "›"; margin-right: 10px; font-size: 18px; }

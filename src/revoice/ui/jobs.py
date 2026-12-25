@@ -227,7 +227,7 @@ class JobManager:
                 "status": status, "overall": overall, "ahead": ahead,
                 "target": target, "target_name": LANGUAGES[target].name,
                 "source_name": LANGUAGES[source].name if source in LANGUAGES else None,
-                "quality": req["options"].get("quality", "standard"),
+                "engines": st.get("engines", {}),
                 "error": ui.get("error") if status == "failed" else None,
                 "needs_setup": bool(ui.get("needs_setup")) and status == "failed",
                 "output": st.get("output") if status == "done" else None,
@@ -290,12 +290,11 @@ class JobManager:
     def _uploaded(path: str) -> bool:
         return bool(path) and uploads_root().resolve() in Path(path).parents
 
-    def pace(self, quality: str) -> float | None:
-        """Working seconds per second of film, from finished dubs on this computer."""
-        rates = [s["seconds"] / s["duration"] for s in self.list()
-                 if s["status"] == "done" and s["quality"] == quality and s["seconds"]
-                 and (s["duration"] or 0) > 60]
-        return sorted(rates)[len(rates) // 2] if rates else None
+    def paces(self) -> list[dict]:
+        """Of each finished dub on this computer: the services it used, and its working seconds per
+        second of film."""
+        return [{"engines": s["engines"], "pace": s["seconds"] / s["duration"]} for s in self.list()
+                if s["status"] == "done" and s["seconds"] and (s["duration"] or 0) > 60]
 
     # ---- running -------------------------------------------------------------------------------
 
