@@ -105,7 +105,7 @@ You need:
 **Windows (PowerShell):**
 
 ```powershell
-git clone -b claude/first-real-run-fixes https://github.com/SeeDoubleYou/revoice
+git clone https://github.com/SeeDoubleYou/revoice
 cd revoice
 py -3.12 -m venv .venv
 .venv\Scripts\Activate.ps1
@@ -119,7 +119,6 @@ revoice doctor
 **macOS and Linux:** the same, with `python3.12 -m venv .venv` and `source .venv/bin/activate`. On a Mac
 leave out `--index-url ...`.
 
-- The branch `claude/first-real-run-fixes` has everything described here; `main` does not yet.
 - `constraints.txt` holds the versions a whole film was dubbed with. Leave `-c constraints.txt` out for
   the newest ones.
 - `revoice setup chatterbox` (about 6 GB) is needed for the voices `dialogue` and `chatterbox`.
