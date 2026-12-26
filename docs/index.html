@@ -102,7 +102,7 @@ nav .wrap{display:flex;align-items:center;justify-content:space-between;gap:16px
 .clip .wrap{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:28px clamp(24px,4vw,56px)}
 .clip header{grid-column:1/-1;display:grid;gap:12px}
 .clip header p{max-width:44em;color:#d9cfc5}
-.player{position:relative;border-radius:18px;overflow:hidden;background:#000;aspect-ratio:1280/694}
+.player{position:relative;border-radius:18px;overflow:hidden;background:#000;aspect-ratio:1280/534}
 video{width:100%;height:100%;display:block}
 .big{position:absolute;inset:0;width:100%;border:0;background:#0000;display:grid;place-items:center}
 .big span{display:flex;align-items:center;gap:12px;background:#fff;color:var(--dark);font:400 21px "Titan One",system-ui;border-radius:99px;padding:14px 26px 14px 22px}
@@ -116,7 +116,7 @@ video{width:100%;height:100%;display:block}
 .lines li{padding:9px 14px;border-radius:14px;line-height:1.35;font-size:16px;transition:background .2s}
 .lines b{display:block;font-size:14px;color:#b9aea3}
 .lines span{display:block}.lines .o{color:var(--from)}.lines .d{color:var(--to)}
-.credit{grid-column:1/-1;font-size:14px;color:#b9aea3}
+.credit{margin-top:14px;font-size:14px;color:#b9aea3}
 .lines .now{background:#3a312a}.lines .now b{color:#fff}
 
 /* ways */
@@ -293,6 +293,7 @@ footer p{margin-top:12px;max-width:40em}
         <button id="before" aria-pressed="true" style="--c:var(--from)">Before: English<i></i></button>
         <button id="after" aria-pressed="false" style="--c:var(--to)">After: Dutch<i></i></button>
       </div>
+      <p class="credit">Scene from <a href="https://mango.blender.org">Tears of Steel</a>, (CC) Blender Foundation | mango.blender.org, licensed under <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>. Shortened, with a Dutch dub added by ReVoice. The makers of the film have nothing to do with ReVoice.</p>
     </div>
     <ul class="lines" id="lines">
       <li><b>Celia</b><span class="o">You’re a jerk, Thom.</span><span class="d" lang="nl">Je bent een eikel, Thom.</span></li>
@@ -301,7 +302,6 @@ footer p{margin-top:12px;max-width:40em}
       <li><b>Thom</b><span class="o">I, I’m not freaked out by, it’s… All right, fine. I’m freaked out. I’m having nightmares that I’m being chased by these giant robotic claws of death.</span><span class="d" lang="nl">Ik, ik vind ’m niet eng, het is… Oké. Ik vind ’m doodeng! Ik droom dat ik word achtervolgd door gigantische robotklauwen des doods.</span></li>
       <li><b>Celia</b><span class="o">Oh, whatever, Thom. We’re done.</span><span class="d" lang="nl">Ach, zal wel, Thom. Het is uit.</span></li>
     </ul>
-    <p class="credit">Scene from <a href="https://mango.blender.org">Tears of Steel</a>, (CC) Blender Foundation | mango.blender.org, licensed under <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>. Shortened, with a Dutch dub added by ReVoice. The makers of the film have nothing to do with ReVoice.</p>
   </div>
 </section>
 
