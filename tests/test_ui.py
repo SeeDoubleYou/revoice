@@ -72,7 +72,7 @@ def test_only_the_opened_browser_gets_in(client):
     assert client.raw("GET", "/", auth=False)[0].status == 403
     assert client.raw("GET", "/?key=wrong", auth=False)[0].status == 403
     r, _ = client.raw("GET", "/?key=secret-token", auth=False)
-    assert r.status == 303 and "HttpOnly; SameSite=Strict" in r.headers["Set-Cookie"]
+    assert r.status == 303 and "HttpOnly; SameSite=Lax" in r.headers["Set-Cookie"]
     # A site that points its own name at this computer, or posts from its own page.
     assert client.raw("GET", "/api/jobs", headers={"Host": "evil.example"})[0].status == 403
     r, _ = client.raw("POST", "/api/keys", {}, headers={"Origin": "http://evil.example"})

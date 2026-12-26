@@ -320,10 +320,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._bytes(b"Not allowed", "text/plain", 403)
             key = self.query.get("key")
             if path == "/" and key and hmac.compare_digest(key.encode(), self.app.token.encode()):
-                # Into a cookie and out of the address bar and history.
+                # Into a cookie and out of the address bar and history. Not SameSite=Strict: a browser
+                # leaves that out when the link was clicked on another page, such as a chat.
                 return self._bytes(b"", "text/plain", 303, {
                     "Location": "/", "Set-Cookie": f"{self._cookie_name()}={self.app.token}; "
-                                                   "Path=/; HttpOnly; SameSite=Strict; "
+                                                   "Path=/; HttpOnly; SameSite=Lax; "
                                                    "Max-Age=31536000"})
             if not self._allowed():
                 self.close_connection = True        # a request body may still be waiting
