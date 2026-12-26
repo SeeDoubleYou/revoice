@@ -56,6 +56,7 @@ class Options:
     keep_original_audio: bool = True
     device: str = "auto"                      # auto | cuda | cpu | mps
     work_dir: str | None = None               # None: ~/.revoice/jobs/<name>-<hash>
+    audioshake_minutes: float = 20.0          # separator "mixed": at most this much of the film is paid for
     # Per-stage engine choice; "auto" picks the best available for the quality tier and language.
     separator: str = "auto"
     transcriber: str = "auto"
@@ -81,6 +82,10 @@ class Options:
             raise ValueError("the start time can't be negative")
         if self.length is not None and self.length < 1:
             raise ValueError("the length must be at least 1 second")
+        self.audioshake_minutes = float(self.audioshake_minutes)
+        if self.audioshake_minutes <= 0:
+            raise ValueError("the minutes for AudioShake must be more than 0; to pay nothing, choose "
+                             "the separator 'demucs'")
         if self.quality not in ("standard", "premium"):
             raise ValueError("quality must be 'standard' or 'premium'")
         if self.loudness not in LOUDNESS_PRESETS:

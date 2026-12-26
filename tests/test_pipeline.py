@@ -933,3 +933,144 @@ def test_a_dub_never_goes_on_with_a_lesser_service(clip, monkeypatch):
         job._engine("separator", "separate")
     job.reset_from("separate")          # someone chose to do this step over
     assert job._engine("separator", "separate").name == "demucs"
+
+
+# ---- stopping half way, correcting lines, one worker at a time -----------------------------------
+
+
+def test_stop_after_a_step_read_the_lines_and_go_on(clip, capsys):
+    flags = [str(clip), "--to", "en", "--from", "nl", "--engine", "separator=none", "--engine",
+             "transcriber=subtitles", "--engine", "diarizer=single", "--engine", "translator=hints",
+             "--engine", "voice=placeholder", "--json"]
+    assert main([*flags, "--until", "translate"]) == 0
+    end = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert end["kind"] == "stopped" and not clip.with_name("clip.en.mp4").exists()
+    assert main(["lines", end["job"], "--json"]) == 0
+    lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    assert lines[0]["text"] == "Where did everyone go?" and lines[0]["recorded"] is None
+    changes = clip.with_name("changes.json")
+    changes.write_text(json.dumps({
+        "lines": [{"id": lines[0]["id"], "text": "Where are they?", "speaker": "Kevin"}],
+        "speakers": [{"id": lines[1]["speaker"], "name": "Kate", "kind": "woman"}]}), encoding="utf-8")
+    assert main(["change", end["job"], str(changes)]) == 0
+    assert main(flags) == 0
+    assert "Where are they?" in clip.with_name("clip.en.srt").read_text() or \
+        "Where are they?" in clip.with_name("clip.2.en.srt").read_text()
+    capsys.readouterr()
+    assert main(["lines", end["job"], "--json", "--ids", lines[0]["id"]]) == 0
+    line = json.loads(capsys.readouterr().out)
+    assert line["name"] == "Kevin" and line["locked"] and line["recorded"]
+
+
+def test_a_changed_line_of_a_finished_dub_is_recorded_and_mixed_again(clip, monkeypatch):
+    from revoice import cli
+    job, res = _run(clip)
+    first, second = job.script().speech()
+    before = res.output.stat().st_mtime_ns
+    monkeypatch.setattr(cli, "_open", lambda folder, *a: job)
+    changes = clip.with_name("changes.json")
+    changes.write_text(json.dumps([{"id": first.id, "text": "Gone."}]), encoding="utf-8")
+    assert main(["change", job.dir.name, str(changes)]) == 0
+    a, b = job.script().speech()
+    assert a.translation == "Gone." and a.render.key != first.render.key
+    assert b.render.key == second.render.key
+    assert res.output.stat().st_mtime_ns > before
+    # A line that is wrong: nothing changes, also not the good one next to it.
+    changes.write_text(json.dumps([{"id": first.id, "text": "Other"}, {"id": "99", "text": "x"}]))
+    assert main(["change", job.dir.name, str(changes)]) == 2
+    assert job.script().speech()[0].translation == "Gone."
+
+
+def test_two_workers_never_share_a_dub(clip, capsys):
+    from revoice.lock import Busy, JobLock, is_busy
+    job, _ = _run(clip)
+    assert not is_busy(job.dir)
+    with JobLock(job.dir):
+        assert is_busy(job.dir)
+        with pytest.raises(Busy):
+            job.run()
+        assert main(["jobs"]) == 0
+        assert "working" in capsys.readouterr().out
+    assert job.run().dubbed == 2
+
+
+def test_refused_words_are_never_sent_twice(clip, monkeypatch):
+    from revoice.engines import voice as voice_mod
+    from revoice.engines.rest import HTTPError
+    from revoice.script import Utterance
+    voice = engines.DialogueVoice(dub(clip, "en", source_lang="nl").ctx)
+    voice._cast = {"S1": "v1"}
+    lines = [Utterance(str(i), i, i + 1, "S1", "", translation=f"Words {i}") for i in range(5)]
+    sent = []
+
+    def refuse(method, url, **kw):
+        sent.append([x["text"] for x in kw["json_body"]["inputs"]])
+        raise HTTPError(403, '{"detail": {"status": "content_against_policy"}}', url)
+
+    monkeypatch.setattr(voice_mod, "request_json", refuse)
+    with pytest.raises(engines.Refused, match="lines 0 to 4") as e:
+        voice.perform(lines)
+    assert e.value.lines == ["0", "1", "2", "3", "4"]
+    with pytest.raises(engines.Refused):
+        voice.perform(lines)
+    assert len(sent) == 1
+    lines[2].translation = "Milder words"
+    with pytest.raises(engines.Refused):        # other words now, so it may try
+        voice.perform(lines)
+    assert len(sent) == 2
+
+
+def test_only_new_takes_are_listened_back_to(clip, vox, monkeypatch):
+    asked = []
+    monkeypatch.setattr(engines.TakeListener, "check", lambda self: None)
+    monkeypatch.setattr(engines.TakeListener, "clarity",
+                        lambda self, takes, lang: asked.append(len(takes)) or [1.0] * len(takes))
+    job, _ = _run(clip, {"voice": engines.VoxCPMVoice(dub(clip, "en", source_lang="nl").ctx)})
+    assert asked == [2]
+    script = job.script()
+    script.speech()[0].translation = "Something else"
+    script.save(job.script_path)
+    job.reset_from("voice")
+    job.run()
+    assert asked == [2, 1]
+
+
+def test_audioshake_gets_the_loud_scenes_only_and_is_paid_once(clip, monkeypatch, tmp_path):
+    import numpy as np
+    from revoice import dsp
+    from revoice.engines import separation as sep_mod
+    from revoice.engines.base import Stems
+    from revoice.media import save_audio
+    job = dub(clip, "en", source_lang="nl", separator="mixed", audioshake_minutes=1)
+    mix = _wav(tmp_path, 40.0)
+    ran, paid, credits = [], [], [False]
+
+    def free(self, sound, folder):
+        ran.append(sound)
+        x = load_audio(sound, channels=2)
+        return Stems(save_audio(folder / "dialogue.wav", x * 0),
+                     save_audio(folder / "background.wav", x * 0))
+
+    def better(self, sound, folder):
+        if not credits[0]:
+            raise engines.OutOfCredits("AudioShake")
+        x = load_audio(sound, channels=2)
+        paid.append(len(x) / 48_000)
+        return Stems(save_audio(folder / "dialogue.wav", x * 0 + 0.5),
+                     save_audio(folder / "music_fx.wav", x * 0 + 0.25))
+
+    monkeypatch.setattr(sep_mod.DemucsSeparator, "separate", free)
+    monkeypatch.setattr(sep_mod.AudioShakeSeparator, "separate", better)
+    monkeypatch.setattr(dsp, "noisy_scenes", lambda x, sr, most: [(10.0, 20.0), (30.0, 40.0)])
+    sep, out = engines.get("separator", "mixed")(job.ctx), job.dir / "stems"
+    with pytest.raises(engines.OutOfCredits):
+        sep.separate(mix, out)
+    credits[0] = True
+    for _ in range(2):
+        stems = sep.separate(mix, out)
+    assert len(ran) == 1 and paid == [20.0]
+    voices, rest = load_audio(stems.dialogue, channels=2), load_audio(stems.background, channels=2)
+    at = lambda x, s: round(float(x[int(s * 48_000), 0]), 2)  # noqa: E731
+    assert [at(voices, s) for s in (5, 15, 25, 35)] == [0, 0.5, 0, 0.5]
+    assert [at(rest, s) for s in (5, 15, 25, 35)] == [0, 0.25, 0, 0.25]
+    assert np.abs(np.diff(voices[:, 0])).max() < 0.01       # no click where they meet

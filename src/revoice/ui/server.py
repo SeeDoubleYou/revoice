@@ -54,6 +54,7 @@ SERVICES = {"separator": "Split voices from music", "transcriber": "Listen to th
 SERVICE_NAMES = {
     "demucs": ("Demucs", "On this computer"),
     "audioshake": ("AudioShake", "Paid, online"),
+    "mixed": ("Demucs + AudioShake", "Paid for the loudest scenes only"),
     "none": ("No splitting", "Quieter original instead"),
     "faster-whisper": ("Whisper", "On this computer"),
     "scribe": ("ElevenLabs Scribe", "Paid, online"),
@@ -66,7 +67,8 @@ SERVICE_NAMES = {
     "dialogue": ("ElevenLabs dialogue", "Paid. Most natural; only text is sent"),
     "elevenlabs": ("ElevenLabs clones", "Paid. The actors' voices are sent"),
 }
-SERVICE_KEYS = {"audioshake": "AUDIOSHAKE_API_KEY", "scribe": "ELEVENLABS_API_KEY",
+SERVICE_KEYS = {"audioshake": "AUDIOSHAKE_API_KEY", "mixed": "AUDIOSHAKE_API_KEY",
+                "scribe": "ELEVENLABS_API_KEY",
                 "claude": "ANTHROPIC_API_KEY", "dialogue": "ELEVENLABS_API_KEY",
                 "elevenlabs": "ELEVENLABS_API_KEY"}
 

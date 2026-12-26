@@ -62,6 +62,7 @@ function startScreen() {
       ['web', 'Loud, for web clips'], ['ebu', 'European broadcast (EBU R128)'],
       ['atsc', 'US broadcast (ATSC A/85)']].map(([v, t]) => h('option', { value: v }, t)));
   const output = h('input', { type: 'text', id: 'output', spellcheck: false });
+  const paidMinutes = h('input', { type: 'number', id: 'paid', min: 1, step: 1, value: recall('paid-minutes') || 20, onchange: () => remember('paid-minutes', paidMinutes.value) });
   let subs = null;           // the picked .srt: path, name, language
   const subsName = h('span.muted.small.grow', { id: 'subs' });
   const setSubs = (found) => {
@@ -75,12 +76,13 @@ function startScreen() {
     if (!gone) paint();
   });
   const field = (id, label, control) => h('div.stack.tight', h('label', { htmlFor: id }, label), control);
+  const paidField = field('paid', 'Minutes of the film for AudioShake, at most', paidMinutes);
   const advanced = h('details', h('summary', 'Advanced options (all optional)'), h('div.grid',
     field('from', 'Original language', from),
     field('loudness', 'Loudness', loudness),
     h('div.stack.tight', h('label', 'Extra subtitles as a translation hint'), h('div.row',
       h('button', { onclick: chooseSubs }, 'Choose .srt file'), subsName)),
-    field('output', 'Save the new file as', output)));
+    paidField, field('output', 'Save the new file as', output)));
 
   // Only a part of the film: checked by the server, which knows how long the film is.
   const time = (id, placeholder) => h('input', {
@@ -155,6 +157,7 @@ function startScreen() {
         }), h('b', o.title), h('span', o.problem || o.about)))))),
     system.services.some((s) => s.options.some((o) => o.problem))
       ? h('p.muted.small', 'Add keys and install engines in ', h('a', { href: '#/settings' }, 'Settings'), '.') : null);
+    paidField.hidden = chosen.separator?.name !== 'mixed';
     if (focused) servicesBox.querySelector(`input[name="${focused}"]:checked`)?.focus();
 
     const needs = [];
@@ -227,6 +230,7 @@ function startScreen() {
     const options = {
       ...Object.fromEntries(system.services.filter(picked).map((s) => [s.stage, picked(s).name])),
       source_lang: from.value, loudness: loudness.value, output: output.value.trim(),
+      audioshake_minutes: Number(paidMinutes.value) || 20,
       subs: subs ? [subs.path] : [], start: startAt.value.trim(), length: length.value.trim(),
     };
     try {
@@ -384,16 +388,16 @@ function dubScreen(id) {
       fill(el, h('div.stack.narrow', h('h1', 'This dub no longer exists'), h('a', { href: '#/jobs' }, 'All dubs')));
       return;
     }
-    const kind = job.status === 'done' ? 'done'
+    const kind = job.busy ? 'busy' : job.status === 'done' ? 'done'
       : ['running', 'pausing', 'queued'].includes(job.status) ? 'working' : 'stopped';
     if (kind !== shown) {
       part?.destroy?.();
       shown = kind;
-      part = { done: donePart, working: workingPart, stopped: stoppedPart }[kind](job, restart);
+      part = { done: donePart, working: workingPart, stopped: stoppedPart, busy: busyPart }[kind](job, restart);
       fill(el, part.el);
     }
     part.update?.(job);
-    if (kind !== 'working') stop();
+    if (kind !== 'working' && kind !== 'busy') stop();
   }
   const restart = () => {
     stop();
@@ -475,6 +479,15 @@ function workingPart(first) {
     h('p.muted.small', 'You can close this page. If the computer sleeps or ReVoice stops, the dub '
       + 'continues from where it was.')));
   return { el, update };
+}
+
+function busyPart(job) {
+  return {
+    el: h('div.stack.narrow',
+      h('div', h('div.muted.small', `${job.name} → ${job.target_name}`), h('h1', 'Being worked on outside the app')),
+      h('p', 'A command in another window, or an agent such as Claude, is working on this dub. '
+        + 'Pause it there if you want it to stop. This page changes by itself when it is done.')),
+  };
 }
 
 function stoppedPart(job, restart) {
@@ -765,8 +778,8 @@ function jobsScreen() {
       h('a.panel.job.grow', { href: `#/dub/${j.id}`, 'data-key': `open-${j.id}` },
         h('div.grow', h('b', j.name), h('div.muted.small', [`into ${j.target_name}`,
           j.duration ? span(j.duration) : null].filter(Boolean).join(' · '))),
-        h(`span.small${tone[j.status] || '.warn'}`, words[j.status](j))),
-      ['done', 'paused', 'failed'].includes(j.status) ? h('button.plain', {
+        h(`span.small${j.busy ? '.warn' : tone[j.status] || '.warn'}`, j.busy ? 'Being worked on outside the app' : words[j.status](j))),
+      !j.busy && ['done', 'paused', 'failed'].includes(j.status) ? h('button.plain', {
         'data-key': `remove-${j.id}`, 'aria-label': `Remove ${j.name}`,
         onclick: act(async () => {
           const text = j.status === 'done'

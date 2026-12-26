@@ -220,3 +220,61 @@ def looks_sung(voice: np.ndarray, background: np.ndarray, sr: int, text: str = "
     music = rms_db(background) > -40 and rms_db(background) > rms_db(voice) - 18
     # A drawn-out word in a short line holds its pitch too: without music that is speech.
     return (held > 0.6 and (music or len(voice) >= sr * 2.0)) or (held > 0.4 and music)
+
+
+def noisy_scenes(voices: np.ndarray, sr: int, at_most: float) -> list[tuple[float, float]]:
+    """Where a voice track holds more than voices: bangs, crashes, crowds. Speech has a spectrum of
+    peaks, noise a flat one. Returns stretches in seconds, together no longer than `at_most`.
+
+    Set by comparing Demucs with AudioShake over one whole film."""
+    half, block = sr // 2, 20               # judged per half second, chosen per 10 seconds
+    n = -(-len(voices) // half)
+    x = np.zeros(n * half, np.float32)
+    x[: len(voices)] = voices
+    window, score = np.hanning(half).astype(np.float32), np.zeros(n)
+    freq = np.fft.rfftfreq(half, 1 / sr)
+    band = (freq > 100) & (freq < 7000)
+    for i in range(n):
+        p = np.abs(np.fft.rfft(x[i * half:(i + 1) * half] * window)) ** 2 / (half * half * 0.1875)
+        if 10 * np.log10(p.sum() + 1e-12) > NOISE_FLOOR:
+            p = p[band] + 1e-14
+            score[i] = 60 + 10 * (np.log10(p).mean() - np.log10(p.mean()))
+    blocks = [score[i:i + block].sum() / block for i in range(0, n, block)]
+    picked, left = set(), at_most
+    for i in sorted(range(len(blocks)), key=lambda i: -blocks[i]):
+        length = min((i + 1) * block * half, len(voices)) / sr - i * block * half / sr
+        if blocks[i] < NOISY or length > left:
+            break
+        picked.add(i)
+        left -= length
+    out: list[tuple[float, float]] = []
+    for i in sorted(picked):
+        a, b = i * block * half / sr, min((i + 1) * block * half, len(voices)) / sr
+        out = [*out[:-1], (out[-1][0], b)] if out and out[-1][1] == a else [*out, (a, b)]
+    return out
+
+
+NOISE_FLOOR = -45.0     # dBFS; quieter than this, nobody misses it
+NOISY = 35.0            # out of about 60, the mean over 10 seconds
+
+
+def put_back(sound: np.ndarray, piece: np.ndarray, spans: list[tuple[int, int]],
+             fade: int) -> np.ndarray:
+    """`sound` with the stretches in `spans` replaced by `piece`, which holds them one after the
+    other. Each goes over into the other within `fade` samples, inside the stretch."""
+    out, at = sound.copy(), 0
+    for a, b in spans:
+        b = min(b, len(out))
+        new = piece[at:at + b - a]
+        at += b - a
+        gain = np.ones(len(new), np.float32)
+        edge = min(fade, len(new) // 2)
+        if edge:
+            ramp = np.arange(edge, dtype=np.float32) / edge
+            if a > 0:
+                gain[:edge] = ramp
+            if b < len(out):
+                gain[-edge:] = ramp[::-1]
+        old = out[a:a + len(new)]
+        out[a:a + len(new)] = old + (new - old) * gain[:, None]
+    return out

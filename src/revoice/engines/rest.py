@@ -33,6 +33,11 @@ def used_up(text: str) -> bool:
     return bool(_USED_UP.search(text))
 
 
+def refused(text: str) -> bool:
+    """Whether a service's error says that it will not speak these words."""
+    return "content_against_policy" in text or "may violate our Terms of Service" in text
+
+
 def _service(url: str) -> str:
     host = urlsplit(url).hostname or url
     return {"api.elevenlabs.io": "ElevenLabs", "api.audioshake.ai": "AudioShake"}.get(host, host)

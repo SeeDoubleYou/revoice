@@ -34,6 +34,23 @@ class OutOfCredits(RuntimeError):
         self.url = self.WHERE.get(service, "")
 
 
+class Refused(RuntimeError):
+    """A service will not speak certain words because of its rules. Sending them again changes nothing
+    and can harm the account, so the dub stops until those lines have other words."""
+
+    def __init__(self, service: str, lines: list, offset: float = 0.0, kept: bool = True):
+        from ..options import format_time
+        first, last = lines[0], lines[-1]
+        which = f"line {first.id}" if len(lines) == 1 else f"lines {first.id} to {last.id}"
+        super().__init__(
+            f"{service} will not speak something in {which} (from {format_time(first.start + offset)}), "
+            "because of its rules about content. Everything so far is saved. Give the harshest of "
+            "these lines milder words, then continue"
+            + ("; until then the same words are not sent again." if kept else "."))
+        self.service = service
+        self.lines = [u.id for u in lines]
+
+
 @dataclass
 class Context:
     options: "Options"

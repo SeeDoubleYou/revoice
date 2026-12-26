@@ -5,6 +5,8 @@
     revoice ui                                open the app in your browser
     revoice doctor [--to nl]                  which engines can run on this computer
     revoice jobs                              list jobs, finished and paused
+    revoice lines JOB                         read a dub's lines
+    revoice change JOB FILE.json              correct lines
     revoice setup voxcpm                      install the local voice engine
 
 Ctrl+C pauses a run; the same command resumes it.
@@ -22,8 +24,10 @@ from pathlib import Path
 from . import __version__, engines, keys, parts
 from .events import STEPS, Event
 from .languages import LANGUAGES, resolve
+from .lock import Busy, is_busy
 from .options import LOUDNESS_PRESETS, Options, format_time, parse_time
 from .pipeline import STAGES, Job, default_jobs_root, output_path
+from .script import Script
 
 VIDEO_EXT = {".mkv", ".mp4", ".m4v", ".mov", ".avi", ".webm", ".ts", ".m2ts", ".wmv", ".mpg"}
 
@@ -32,7 +36,8 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="revoice",
         description="Dub a video into another language with the original voices.",
-        epilog="Other commands: `revoice ui`, `revoice doctor`, `revoice jobs`, `revoice setup voxcpm`. "
+        epilog="Other commands: `revoice ui`, `revoice doctor`, `revoice jobs`, `revoice lines`, "
+               "`revoice change`, `revoice setup`. "
                "Ctrl+C pauses; the same command resumes.")
     p.add_argument("inputs", nargs="+", metavar="FILE", help="video file(s) or folder(s)")
     p.add_argument("--to", dest="to", default="nl", help="language to dub into (default: nl)")
@@ -61,6 +66,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--engine", action="append", default=[], metavar="STAGE=NAME",
                    help="force an engine, e.g. --engine voice=elevenlabs "
                         "(stages: " + ", ".join(engines.STAGES) + ")")
+    p.add_argument("--audioshake-minutes", type=float, default=20.0, metavar="N",
+                   help="with --engine separator=mixed: how much of the film AudioShake may do at "
+                        "most (default: 20)")
+    p.add_argument("--until", choices=STAGES, default="mix",
+                   help="stop after this step, e.g. translate to read the lines before they are "
+                        "recorded; the same command without it goes on")
     p.add_argument("--redo", choices=STAGES, help="redo this step and everything after it")
     p.add_argument("--work-dir", help="job folder (default: ~/.revoice/jobs/...)")
     p.add_argument("--estimate", action="store_true",
@@ -77,6 +88,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_doctor(argv[1:])
     if argv and argv[0] == "jobs":
         return cmd_jobs(argv[1:])
+    if argv and argv[0] == "lines":
+        return cmd_lines(argv[1:])
+    if argv and argv[0] == "change":
+        return cmd_change(argv[1:])
     if argv and argv[0] == "setup":
         from .setup import main as setup_main
         return setup_main(argv[1:])
@@ -129,6 +144,7 @@ def _options(args, target: str) -> Options:
                 start=parse_time(args.start), length=parse_time(args.length),
                 quality=args.quality, output=args.output, loudness=args.loudness,
                 lipsync=args.lipsync, songs=args.songs, device=args.device,
+                audioshake_minutes=args.audioshake_minutes,
                 work_dir=args.work_dir)
     for spec in args.engine:
         stage, _, name = spec.partition("=")
@@ -170,31 +186,26 @@ def _dub_one(path: Path, args, target: str) -> int:
         return 2
     if args.estimate:
         return _estimate(job)
-    if args.redo:
-        job.reset_from(args.redo)
     try:
-        result = job.run()
-    except KeyboardInterrupt:
-        printer.close()
-        print("\nPaused. Run the same command to continue where it stopped.")
-        return 130
-    except engines.OutOfCredits as e:
-        printer.close()
-        print(f"\nPaused. {e}\n{e.url}\nRun the same command to continue where it stopped.")
-        return 130
-    except engines.EngineUnavailable as e:
-        printer.close()
-        print(f"\nrevoice: {e}\nRun `revoice doctor` to see what this computer can use.",
-              file=sys.stderr)
-        return 1
-    except Exception as e:  # keep the job folder: the run can be resumed after a fix
-        printer.close()
-        print(f"\nrevoice: {e}\nJob folder: {job.dir} (run the same command to resume)",
-              file=sys.stderr)
-        return 1
+        with job.lock:
+            if args.redo:
+                job.reset_from(args.redo)
+            result = job.run(args.until)
+    except (Exception, KeyboardInterrupt) as e:
+        if args.json:           # a script reads this instead of the words below
+            print(json.dumps(_ending(e, job)), flush=True)
+            return _exit_code(e)
+        return _tell(e, job, printer)
     printer.close()
+    if result.output is None:
+        if args.json:
+            print(json.dumps({"kind": "stopped", "after": args.until, "job": job.dir.name}))
+        else:
+            print(f"\nStopped after {args.until}, as asked. `revoice lines {job.dir.name}` shows the "
+                  "lines; the same command without --until goes on.")
+        return 0
     if args.json:
-        print(json.dumps({"kind": "result", "output": str(result.output),
+        print(json.dumps({"kind": "result", "job": job.dir.name, "output": str(result.output),
                           "lines": result.lines, "dubbed": result.dubbed,
                           "flagged": result.flagged, "speakers": result.speakers,
                           "engines": result.engines}))
@@ -204,9 +215,50 @@ def _dub_one(path: Path, args, target: str) -> int:
     print(f"  {result.dubbed} of {result.lines} lines dubbed, {result.speakers} voices; "
           f"engines: " + ", ".join(f"{k} {v}" for k, v in result.engines.items()))
     if result.flagged:
-        print(f"  {result.flagged} lines worth a listen (rushed, overran or not translated); "
-              f"see {job.dir / 'script.json'}")
+        print(f"  {result.flagged} lines worth a listen (unclear, rushed, overran or not translated): "
+              f"revoice lines {job.dir.name} --flagged")
     return 0
+
+
+# How a dub that did not finish ended, as an exit code and as `kind` in --json.
+_ENDINGS = [(KeyboardInterrupt, "paused", 130), (engines.OutOfCredits, "credits", 4),
+            (engines.Refused, "refused", 5), (Busy, "busy", 6),
+            (engines.EngineUnavailable, "unavailable", 1), (Exception, "failed", 1)]
+
+
+def _exit_code(e: BaseException) -> int:
+    return next(code for cls, _, code in _ENDINGS if isinstance(e, cls))
+
+
+def _ending(e: BaseException, job: Job) -> dict:
+    out = {"kind": next(kind for cls, kind, _ in _ENDINGS if isinstance(e, cls)),
+           "job": job.dir.name, "message": str(e)}
+    if isinstance(e, engines.OutOfCredits):
+        out.update(service=e.service, url=e.url)
+    if isinstance(e, engines.Refused):
+        out.update(service=e.service, lines=e.lines)
+    return out
+
+
+def _tell(e: BaseException, job: Job, printer) -> int:
+    printer.close()
+    same = "Run the same command to continue where it stopped."
+    if isinstance(e, KeyboardInterrupt):
+        print(f"\nPaused. {same}")
+    elif isinstance(e, engines.OutOfCredits):
+        print(f"\nPaused. {e}\n{e.url}\n{same}")
+    elif isinstance(e, engines.Refused):
+        print(f"\nStopped. {e}\nSee them with `revoice lines {job.dir.name} --ids "
+              f"{','.join(e.lines)}`, change them with `revoice change`. {same}", file=sys.stderr)
+    elif isinstance(e, engines.EngineUnavailable):
+        print(f"\nrevoice: {e}\nRun `revoice doctor` to see what this computer can use.",
+              file=sys.stderr)
+    elif isinstance(e, Busy):
+        print(f"\nrevoice: {e}", file=sys.stderr)
+    else:                       # keep the job folder: the run can be resumed after a fix
+        print(f"\nrevoice: {e}\nJob folder: {job.dir} (run the same command to resume)",
+              file=sys.stderr)
+    return _exit_code(e)
 
 
 def _estimate(job: Job) -> int:
@@ -316,20 +368,148 @@ def cmd_doctor(argv: list[str]) -> int:
 
 
 def cmd_jobs(argv: list[str]) -> int:
-    root = default_jobs_root()
-    if not root.exists():
-        print("No jobs yet.")
-        return 0
-    for d in sorted(root.iterdir(), key=lambda d: d.stat().st_mtime, reverse=True):
-        st = d / "job.json"
-        if not st.exists():
+    p = argparse.ArgumentParser(prog="revoice jobs", description="List dubs, the newest first.")
+    p.add_argument("--json", action="store_true", help="print one JSON line per dub")
+    args = p.parse_args(argv)
+    root, found = default_jobs_root(), 0
+    for d in sorted(root.iterdir() if root.exists() else [], key=lambda d: d.stat().st_mtime,
+                    reverse=True):
+        s = parts.state_of(d)
+        if not s:
             continue
-        s = json.loads(st.read_text())
+        found += 1
         done = s.get("done", [])
-        status = "done" if "mix" in done else f"paused after {done[-1]}" if done else "started"
-        print(f"{status:24} {Path(s.get('input', '?')).name}  ->  "
-              f"{s.get('output') or s.get('options', {}).get('target_lang', '?')}")
+        status = "working" if is_busy(d) else "done" if "mix" in done else \
+            f"paused after {done[-1]}" if done else "started"
+        if args.json:
+            print(json.dumps({"job": d.name, "status": status, "done": done, "folder": str(d),
+                              "input": s.get("input"), "output": s.get("output"),
+                              "engines": s.get("engines", {}), "options": s.get("options", {})}))
+        else:
+            print(f"{d.name:32} {status:24} {Path(s.get('input', '?')).name}  ->  "
+                  f"{s.get('output') or s.get('options', {}).get('target_lang', '?')}")
+    if not found and not args.json:
+        print("No jobs yet.")
     return 0
+
+
+def _job_folder(name: str) -> Path:
+    folder = default_jobs_root() / name
+    if not name or Path(name).name != name or not (folder / "job.json").exists():
+        raise SystemExit(f"revoice: there is no dub {name!r}; `revoice jobs` lists them")
+    if not (folder / "script.json").exists():
+        raise SystemExit("revoice: this dub has no lines yet; they come with the step transcribe")
+    return folder
+
+
+def cmd_lines(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(prog="revoice lines", description="Read the lines of a dub. Times "
+                                                                  "are those of the film.")
+    p.add_argument("job", help="the dub, as `revoice jobs` names it")
+    p.add_argument("--flagged", action="store_true", help="only lines worth a listen")
+    p.add_argument("--start", metavar="TIME", help="from here in the film, e.g. 1:02:30")
+    p.add_argument("--end", metavar="TIME", help="up to here")
+    p.add_argument("--ids", help="only these lines, e.g. 12,13b")
+    p.add_argument("--speakers", action="store_true", help="the speakers instead of the lines")
+    p.add_argument("--json", action="store_true", help="one JSON object per line")
+    args = p.parse_args(argv)
+    folder = _job_folder(args.job)
+    script, offset = Script.load(folder / "script.json"), parts.start_of(parts.state_of(folder))
+    if args.speakers:
+        count: dict[str, int] = {}
+        for u in script.speech():
+            count[u.speaker] = count.get(u.speaker, 0) + 1
+        for s in script.speakers.values():
+            row = {"id": s.id, "name": s.name, "kind": s.kind, "lines": count.get(s.id, 0),
+                   "sample_seconds": s.voice_ref_seconds}
+            print(json.dumps(row, ensure_ascii=False) if args.json else
+                  f"{s.id:14} {s.name:26} {s.kind or '?':6} {row['lines']:5} lines")
+        return 0
+    try:
+        first, last = parse_time(args.start) or 0.0, parse_time(args.end)
+    except ValueError as e:
+        print(f"revoice: {e}", file=sys.stderr)
+        return 2
+    ids = {x.strip() for x in args.ids.split(",")} if args.ids else None
+    for u in script.utterances:
+        at = u.start + offset
+        if (args.flagged and not u.flags) or at < first or (last is not None and at > last) or \
+                (ids is not None and u.id not in ids):
+            continue
+        name = script.speakers[u.speaker].name if u.speaker in script.speakers else u.speaker
+        if args.json:
+            print(json.dumps({
+                "id": u.id, "start": round(at, 2), "end": round(u.end + offset, 2),
+                "speaker": u.speaker, "name": name, "kind": u.kind, "source": u.text,
+                "hint": u.hint, "text": u.translation, "candidates": u.candidates,
+                "locked": u.locked, "delivery": u.delivery, "emotion": u.emotion, "take": u.take,
+                "flags": u.flags, "recorded": str(folder / u.render.path) if u.render else None},
+                ensure_ascii=False))
+        else:
+            print(f"{u.id:>6} {format_time(at):>8}  {name}: {u.text}\n{'':17}"
+                  + (u.translation or f"({u.kind}: original voice kept)")
+                  + (f"   [{'; '.join(u.flags)}]" if u.flags else ""))
+    return 0
+
+
+def cmd_change(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(
+        prog="revoice change",
+        description="Correct lines of a dub. FILE holds a list of changes, e.g. "
+                    '[{"id": "12", "text": "Nieuwe woorden."}, {"id": "13", "speaker": "Kevin"}]. '
+                    "In a finished dub the changed lines are recorded again (a paid voice costs "
+                    "credits for them) and the film is mixed again.")
+    p.add_argument("job", help="the dub, as `revoice jobs` names it")
+    p.add_argument("file", metavar="FILE", help="JSON file with the changes, or - for stdin")
+    p.add_argument("--json", action="store_true", help="print progress as JSON lines")
+    args = p.parse_args(argv)
+    folder = _job_folder(args.job)
+    try:
+        text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+        data = json.loads(text)
+        data = data if isinstance(data, dict) else {"lines": data}
+        job = _open(folder, JsonPrinter() if args.json else ProgressPrinter(args.job))
+    except (OSError, ValueError) as e:
+        print(f"revoice: {e}", file=sys.stderr)
+        return 2
+    try:
+        with job.lock:
+            mixed = parts.is_done(job.state)
+            done = job.change(data.get("lines", []), data.get("speakers", []))
+            mixed = bool(done) and mixed
+            if mixed:
+                job.run()
+                name = job.dir.name         # the later parts are joined to this one
+                while (name := parts.next_of(name)) and \
+                        parts.is_done(parts.state_of(default_jobs_root() / name)):
+                    later = _open(default_jobs_root() / name, *job.progress.listeners)
+                    with later.lock:
+                        later.reset_from("mix")
+                        later.run()
+                    job = later
+    except ValueError as e:
+        print(f"revoice: {e}. Nothing was changed.", file=sys.stderr)
+        return 2
+    except (Exception, KeyboardInterrupt) as e:
+        if args.json:
+            print(json.dumps(_ending(e, job)), flush=True)
+            return _exit_code(e)
+        return _tell(e, job, ProgressPrinter(args.job))
+    if args.json:
+        print(json.dumps({"kind": "changed", "job": args.job, "lines": done,
+                          "output": job.state.get("output") if mixed else None}))
+    else:
+        print(f"\n{len(done)} lines changed. " + (f"Wrote {job.state['output']}" if mixed else
+              "They are recorded when the dub goes on."))
+    return 0
+
+
+def _open(folder: Path, *listeners) -> Job:
+    """The dub in `folder`, with the choices it was started with."""
+    state, known = parts.state_of(folder), {f.name for f in fields(Options)}
+    o = Options(**{k: v for k, v in state["options"].items() if k in known})
+    o.work_dir = str(folder)
+    return Job(state["input"], o, list(listeners))
 
 
 if __name__ == "__main__":

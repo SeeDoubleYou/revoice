@@ -33,6 +33,7 @@ class Render:
     duration: float           # after fitting
     stretch: float            # raw_duration / duration (1.0 = untouched, >1 = sped up)
     engine: str
+    heard: float | None = None  # how much of it speech recognition understood, 0..1; None: not checked
 
 
 @dataclass

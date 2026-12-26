@@ -267,3 +267,26 @@ def test_a_sound_file_is_whole_or_not_there(tmp_path, monkeypatch):
     except KeyboardInterrupt:
         pass
     assert not (tmp_path / "b.wav").exists()
+
+
+def test_scenes_with_noise_among_the_voices_are_found():
+    import numpy as np
+    from revoice import dsp
+    sr = 16_000
+    t = np.arange(120 * sr) / sr
+    voice = sum(0.05 * np.sin(2 * np.pi * 140 * k * t) / k for k in range(1, 8)).astype(np.float32)
+    voice *= (np.sin(2 * np.pi * 0.4 * t) > 0)
+    noise = np.random.default_rng(1).normal(0, 0.1, 30 * sr).astype(np.float32)
+    voice[40 * sr:70 * sr] += noise
+    assert dsp.noisy_scenes(voice, sr, 600) == [(40.0, 70.0)]
+    assert sum(b - a for a, b in dsp.noisy_scenes(voice, sr, 20)) == 20     # never more than asked
+    assert dsp.noisy_scenes(voice[: 40 * sr], sr, 600) == []
+
+
+def test_scenes_are_put_back_where_they_were():
+    import numpy as np
+    from revoice import dsp
+    out = dsp.put_back(np.zeros((1000, 2), np.float32), np.ones((300, 2), np.float32),
+                       [(0, 100), (500, 700)], 10)
+    assert out[50, 0] == out[600, 0] == 1 and not out[100:500].any() and not out[700:].any()
+    assert out[0, 0] == 1 and out[500, 0] == 0 and np.abs(np.diff(out[500:700, 0])).max() <= 0.11

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from .base import (Context, Diarizer, Engine, EngineUnavailable, LineRequest, OutOfCredits, Segment,
-                   Separator, Stems, Transcriber, Transcript, Translator, VoiceEngine)
-from .separation import AudioShakeSeparator, DemucsSeparator, NoSeparation
+from .base import (Context, Diarizer, Engine, EngineUnavailable, LineRequest, OutOfCredits, Refused,
+                   Segment, Separator, Stems, Transcriber, Transcript, Translator, VoiceEngine)
+from .separation import AudioShakeSeparator, DemucsSeparator, MixedSeparator, NoSeparation
 from .transcription import (ElevenLabsScribe, FasterWhisper, FromTranscript, PyannoteDiarizer,
                             SingleSpeaker, SubtitleTranscriber, TakeListener)
 from .translation import ClaudeTranslator, OllamaTranslator, SubtitleHintTranslator
@@ -12,7 +12,7 @@ from .voice import (ChatterboxVoice, DialogueVoice, ElevenLabsVoice, Placeholder
                     VoxCPMVoice)
 
 STAGES: dict[str, list[type[Engine]]] = {
-    "separator": [DemucsSeparator, AudioShakeSeparator, NoSeparation],
+    "separator": [DemucsSeparator, MixedSeparator, AudioShakeSeparator, NoSeparation],
     "transcriber": [FasterWhisper, ElevenLabsScribe, SubtitleTranscriber],
     "diarizer": [PyannoteDiarizer, FromTranscript, SingleSpeaker],
     "translator": [ClaudeTranslator, OllamaTranslator, SubtitleHintTranslator],
@@ -89,6 +89,5 @@ def status(lang: str | None = None) -> list[tuple[str, str, str, str | None]]:
 
 
 __all__ = ["Context", "Diarizer", "Engine", "EngineUnavailable", "LineRequest", "OutOfCredits",
-           "Segment",
-           "Separator", "Stems", "Transcriber", "Transcript", "Translator", "VoiceEngine",
+           "Refused", "Segment", "Separator", "Stems", "Transcriber", "Transcript", "Translator", "VoiceEngine",
            "TakeListener", "STAGES", "PREFERENCE", "choose", "get", "status"]

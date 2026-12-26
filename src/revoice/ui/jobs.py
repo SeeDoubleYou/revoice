@@ -22,6 +22,7 @@ from ..atomic import read_text, replace
 from ..events import STEPS
 from ..keys import home
 from ..languages import LANGUAGES, resolve
+from ..lock import Busy, is_busy
 from ..options import Options, format_time, parse_time
 from .. import parts
 from ..pipeline import default_jobs_root, job_id
@@ -232,6 +233,8 @@ class JobManager:
                 "error": ui.get("error") if status in ("failed", "paused") else None,
                 "credits": ui.get("credits") if status == "paused" else None,
                 "needs_setup": bool(ui.get("needs_setup")) and status == "failed",
+                # A command or an agent works on it, outside the app.
+                "busy": live is None and is_busy(folder),
                 "output": st.get("output") if status == "done" else None,
                 "seconds": st.get("seconds"), "duration": st.get("media", {}).get("duration"),
                 "changed": max(p.stat().st_mtime for p in
@@ -332,6 +335,7 @@ class JobManager:
                 raise UserError("You already started a dub of this file.", 409, id=job,
                                 status=self.summary(job)["status"])
             folder.mkdir(parents=True, exist_ok=True)
+            self._check_free(folder)
             self._enqueue({"id": job, "input": str(source), "options": opts.to_dict(),
                            "mode": "run", "redo": "prepare" if fresh else None})
         return job
@@ -457,6 +461,7 @@ class JobManager:
             if self._live(job):
                 return
             folder = self.folder(job)
+            self._check_free(folder)
             req = self._request(folder)
             if req is None or not Path(req["input"]).is_file():
                 raise UserError("The original file has moved or was deleted, so this dub can't "
@@ -478,6 +483,7 @@ class JobManager:
             if live:
                 self.queue.remove(live)
             folder = self.folder(job)
+            self._check_free(folder)
             source = (self._request(folder) or {}).get("input", "")
         if self._review and self._review[0] == job:
             self.close_review()
@@ -515,11 +521,17 @@ class JobManager:
         return {"lines": out, "speakers": {k: s.name for k, s in script.speakers.items()},
                 "edited": bool(_read_json(self.folder(job) / "ui.json").get("edited"))}
 
+    @staticmethod
+    def _check_free(folder: Path) -> None:
+        if is_busy(folder):
+            raise UserError(str(Busy()), 409)
+
     def _edit(self, job: str) -> tuple[Path, Script]:
         """A fresh script to change, only while no dub is writing it. Call with the lock held."""
         if self._live(job):
             raise UserError("Wait until this dub has finished before you change it.", 409)
         folder = self.folder(job)
+        self._check_free(folder)
         if "mix" not in self.state(job).get("done", []):
             raise UserError("Finish this dub before you change it.", 409)
         return folder, Script.load(folder / "script.json")

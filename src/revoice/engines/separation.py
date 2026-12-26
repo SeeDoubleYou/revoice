@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import media
+from .. import dsp, media
 from ..atomic import write_text
 from .base import OutOfCredits, Separator, Stems, env, module_missing
 from .rest import HTTPError, download, request_json, used_up
@@ -141,6 +141,70 @@ class AudioShakeSeparator(Separator):
             if time.monotonic() - started > 4 * 3600:
                 raise RuntimeError("AudioShake task did not finish within 4 hours")
             time.sleep(10)
+
+
+class MixedSeparator(Separator):
+    """Demucs for the whole film, AudioShake for the scenes where that goes wrong.
+
+    Demucs takes bangs, crashes and crowds for voices, and they then disappear with the original
+    line. In quiet scenes the two are as good as each other. So Demucs goes first, the scenes with
+    the most noise among its voices go to AudioShake in one piece, and the results are joined."""
+
+    name = "mixed"
+    tier = "premium"
+    description = "Demucs, and AudioShake for the loudest scenes only (paid, needs AUDIOSHAKE_API_KEY)"
+    FADE = 0.05             # seconds in which one goes over into the other
+
+    @classmethod
+    def check(cls, ctx=None):
+        return DemucsSeparator.check(ctx) or AudioShakeSeparator.check(ctx)
+
+    def separate(self, mix: Path, out_dir: Path) -> Stems:
+        whole, note = self._free(mix, out_dir / "free"), out_dir / "mixed.json"
+        scenes = dsp.noisy_scenes(media.load_audio(whole.dialogue, channels=1, sr=16_000)[:, 0],
+                                  16_000, self.ctx.options.audioshake_minutes * 60)
+        if not scenes:
+            self.ctx.progress.info("separate", "no loud scenes, so nothing went to AudioShake")
+            return Stems(*(media.save_audio(out_dir / p.name, media.load_audio(p, channels=2))
+                           for p in (whole.dialogue, whole.background)))
+        seconds = sum(b - a for a, b in scenes)
+        self.ctx.progress.info("separate", f"{len(scenes)} loud scenes go to AudioShake, "
+                                           f"{seconds / 60:.1f} minutes together")
+        paid = self._paid(mix, scenes, out_dir / "paid", note)
+        spans = [(int(a * media.SR), int(b * media.SR)) for a, b in scenes]
+        out = []
+        for free, better in ((whole.dialogue, paid.dialogue), (whole.background, paid.background)):
+            sound, piece = media.load_audio(free, channels=2), media.load_audio(better, channels=2)
+            out.append(media.save_audio(out_dir / free.name,
+                                        dsp.put_back(sound, piece, spans, int(self.FADE * media.SR))))
+        return Stems(*out)
+
+    def _free(self, mix: Path, folder: Path) -> Stems:
+        """Demucs for all of it, unless a run that was stopped while waiting has it already."""
+        done = Stems(folder / "dialogue.wav", folder / "background.wav")
+        if all(p.exists() and p.stat().st_mtime >= mix.stat().st_mtime
+               for p in (done.dialogue, done.background)):
+            return done
+        return DemucsSeparator(self.ctx).separate(mix, folder)
+
+    def _paid(self, mix: Path, scenes: list[tuple[float, float]], folder: Path, note: Path) -> Stems:
+        """AudioShake for these scenes, once: a task that was paid for is never started again."""
+        asked = json.dumps({"scenes": scenes, "of": mix.stat().st_mtime})
+        done = Stems(folder / "dialogue.wav", folder / "music_fx.wav")
+        try:
+            same = note.read_text(encoding="utf-8") == asked
+        except OSError:
+            same = False
+        if not same:
+            for p in (folder / "audioshake.json", done.dialogue, done.background):
+                p.unlink(missing_ok=True)
+            write_text(note, asked)
+        elif done.dialogue.exists() and done.background.exists():
+            return done
+        folder.mkdir(parents=True, exist_ok=True)
+        joined = media.save_audio(folder / "scenes.wav", np.concatenate(
+            [media.load_audio(mix, channels=2, start=a, end=b) for a, b in scenes]))
+        return AudioShakeSeparator(self.ctx).separate(joined, folder)
 
 
 class NoSeparation(Separator):

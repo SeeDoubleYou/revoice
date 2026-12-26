@@ -415,3 +415,16 @@ def test_a_dub_goes_on_after_a_power_cut(client, clip, step):
         again.app.jobs.close()
         server.shutdown()
         server.server_close()
+
+
+def test_a_dub_an_agent_works_on_is_left_alone(client, clip):
+    from revoice.lock import JobLock
+    from revoice.pipeline import default_jobs_root
+    job = _dub(client, clip)
+    assert not client.wait(job, "done")["busy"]
+    with JobLock(default_jobs_root() / job):
+        assert client("GET", f"jobs/{job}")["busy"]
+        for path in ("resume", "update"):
+            assert "working on this dub" in client("POST", f"jobs/{job}/{path}", {}, status=409)["error"]
+        client("DELETE", f"jobs/{job}", status=409)
+    assert client("GET", f"jobs/{job}")["status"] == "done"

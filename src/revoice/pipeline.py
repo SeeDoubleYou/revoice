@@ -23,6 +23,7 @@ from . import dsp, engines, media, parts
 from .atomic import read_text, replace
 from .events import Event, Listener, Progress
 from .languages import LANGUAGES, from_container_tag, resolve
+from .lock import JobLock
 from .parts import default_jobs_root
 from .options import LOUDNESS_PRESETS, Options, format_time
 from .script import Render, Script, Utterance, Word
@@ -92,7 +93,7 @@ def detect_device(requested: str = "auto") -> str:
 
 @dataclass
 class Result:
-    output: Path
+    output: Path | None         # None: stopped after an earlier step, as asked
     job_dir: Path
     lines: int
     dubbed: int
@@ -130,6 +131,7 @@ class Job:
         # Test hook and power-user hook: pass engine instances to skip automatic choice.
         self.engine_overrides: dict[str, engines.Engine] = {}
         self._review_voice: engines.VoiceEngine | None = None
+        self.lock = JobLock(self.dir)
 
     # ---- job bookkeeping -----------------------------------------------------------------------
 
@@ -196,12 +198,17 @@ class Job:
 
     # ---- run -----------------------------------------------------------------------------------
 
-    def run(self) -> Result:
+    def run(self, until: str = "mix") -> Result:
+        """Do every step that is not done yet, up to and including `until`."""
+        with self.lock:
+            return self._run(STAGES[: STAGES.index(until) + 1])
+
+    def _run(self, stages: list[str]) -> Result:
         started = time.monotonic()
         media.require_ffmpeg()
         if self._done("translate") and self._nothing_translated():
             self.reset_from("translate")        # e.g. a key was added after an earlier try
-        for stage in STAGES:
+        for stage in stages:
             if self._done(stage):
                 self.progress.skip(stage, "already done (resumed)")
                 continue
@@ -217,14 +224,15 @@ class Job:
                 self._save_state()
             self._mark(stage)
             self.progress.emit(stage, 1.0)
-        s = self.script()
-        out = Path(self.state["output"])
+        s = self.script() if self.script_path.exists() else Script()
+        out = Path(self.state["output"]) if stages[-1] == "mix" else None
         res = Result(output=out, job_dir=self.dir, lines=len(s.utterances),
                      dubbed=sum(1 for u in s.utterances if u.dubbed and u.render),
                      flagged=sum(1 for u in s.utterances if u.flags),
                      speakers=len({u.speaker for u in s.speech()}), seconds=time.monotonic() - started,
                      engines=dict(self.state["engines"]), warnings=self.warnings)
-        self.progress.emit("mix", 1.0, f"wrote {out}", kind="done", output=str(out))
+        if out:
+            self.progress.emit("mix", 1.0, f"wrote {out}", kind="done", output=str(out))
         return res
 
     # ---- 1. prepare ----------------------------------------------------------------------------
@@ -603,9 +611,7 @@ class Job:
                 translator = None
         self.progress.emit("voice", 0.01, f"using {eng.name}")
         talking = {u.speaker for u in script.speech()}
-        for spk in script.speakers.values():
-            if spk.voice_ref and (spk.id in talking or eng.casts):
-                eng.prepare_speaker(spk, self.dir / spk.voice_ref)
+        self._prepare_speakers(script, eng, talking)
         lines = [u for u in script.speech() if u.translation]
         names = {k: s.name for k, s in script.speakers.items()}
         try:
@@ -636,7 +642,9 @@ class Job:
         if listener.check():
             return
         eng.cleanup()       # the two models do not fit on a small card together
-        check = [u for u in lines if u.render]
+        check = todo = [u for u in lines if u.render and u.render.heard is None]
+        if not todo:
+            return
         score: dict[str, float] = {}
         before: dict[str, tuple] = {}
         for attempt in range(3):
@@ -662,7 +670,7 @@ class Job:
                 fine = {u.id for u, now in zip(known, played) if now > score[u.id] + 0.05}
                 worst = sorted((u for u in check if u.id not in fine and score[u.id] < 0.6
                                 and len(u.translation.split()) > 1), key=lambda u: score[u.id])
-                paid = {u.id for u in worst[:max(3, len(lines) // 20)]}
+                paid = {u.id for u in worst[:max(3, len(todo) // 20)]}
                 check = [u for u in check if u.id in fine or u.id in paid]
             for i, u in enumerate(check):
                 before[u.id] = (u.render, u.take, list(u.flags), u.translation)
@@ -672,6 +680,8 @@ class Job:
                     eng.same_recording(u, before[u.id][1])
                 try:
                     self._render_line(script, u, eng, None)
+                except engines.Refused:         # it was spoken once: keep that take
+                    u.render, u.take, u.flags, u.translation = before[u.id]
                 except BaseException:
                     # Paused: nobody has listened to the new takes yet, so back to the earlier ones.
                     # The new ones are kept and come by again.
@@ -679,9 +689,10 @@ class Job:
                         x.render, x.take, x.flags, x.translation = before[x.id]
                     raise
             eng.cleanup()
-        for u in lines:
+        for u in todo:
+            u.render.heard = round(score[u.id], 3)
             u.flags = [f for f in u.flags if not f.startswith("unclear")]
-            if score.get(u.id, 1.0) < 0.8:
+            if score[u.id] < 0.8:
                 u.flags.append("unclear: some words may be hard to understand")
 
     def rerender_line(self, line_id: str) -> tuple[Utterance, float | None]:
@@ -694,13 +705,47 @@ class Job:
             raise ValueError(f"line {line_id} has no translation to record")
         if self._review_voice is None:
             self._review_voice = self._engine("voice", "voice", script.target_lang)
-        spk = script.speaker(u.speaker)
-        if spk.voice_ref:
-            self._review_voice.prepare_speaker(spk, self.dir / spk.voice_ref)
+        self._prepare_speakers(script, self._review_voice, {u.speaker})
         u.locked = True             # the person chose these words: never replace them
         u.flags = []
         self._render_line(script, u, self._review_voice, None)
-        return u, spk.words_per_second
+        return u, script.speaker(u.speaker).words_per_second
+
+    def _prepare_speakers(self, script: Script, eng, talking: set[str]) -> None:
+        for spk in script.speakers.values():
+            if spk.voice_ref and (spk.id in talking or eng.casts):
+                eng.prepare_speaker(spk, self.dir / spk.voice_ref)
+
+    def change(self, lines: list[dict], speakers: list[dict] | None = None) -> list[str]:
+        """Correct the script from outside: words, speakers, what is sung. Lines that were recorded
+        already are recorded again, and the film is ready to be mixed again. Returns their ids."""
+        with self.lock:
+            script = self.script()
+            touched = apply_changes(script, lines, speakers or [])
+            if any(s.voice_ref is None for s in script.speakers.values()):
+                self._build_voice_refs(script, Path(self.state["stems"]["dialogue"]))
+            script.save(self.script_path)
+            if not touched or not self._done("voice"):
+                return [u.id for u in touched]      # the voice step still has to come by
+            self.reset_from("mix")
+            todo = [u for u in touched if u.dubbed]
+            if todo:
+                eng = self._engine("voice", "voice", script.target_lang)
+                try:
+                    self._prepare_speakers(script, eng, {u.speaker for u in todo})
+                    for i, u in enumerate(todo):
+                        self.progress.emit("voice", i / len(todo), f"line {i + 1} of {len(todo)}")
+                        try:
+                            self._render_line(script, u, eng, None)
+                        finally:
+                            script.save(self.script_path)
+                except BaseException:
+                    self.reset_from("voice")        # so that a next run records what is missing
+                    raise
+                finally:
+                    if hasattr(eng, "cleanup"):
+                        eng.cleanup()
+            return [u.id for u in touched]
 
     def close_review(self) -> None:
         if self._review_voice is not None and hasattr(self._review_voice, "cleanup"):
@@ -982,6 +1027,63 @@ class Job:
 
 
 # ---- helpers -----------------------------------------------------------------------------------
+
+
+LINE_CHANGES = {"id", "text", "speaker", "kind", "emotion", "delivery", "again"}
+
+
+def apply_changes(script: Script, lines: list[dict], speakers: list[dict]) -> list[Utterance]:
+    """Put corrections in the script; all of them or, when one is wrong, none. Returns the lines
+    that changed. See `revoice change` in the README for what they look like."""
+    by_id = {u.id: u for u in script.utterances}
+    names = {s.name.casefold(): s.id for s in script.speakers.values()}
+    for s in speakers:
+        if s.get("id") not in script.speakers:
+            raise ValueError(f"there is no speaker {s.get('id')!r}")
+        if set(s) - {"id", "name", "kind"}:
+            raise ValueError(f"a speaker has id, name and kind, not {sorted(set(s))}")
+        if s.get("kind", "") not in ("", "man", "woman", "boy", "girl"):
+            raise ValueError("a speaker's kind is man, woman, boy or girl")
+        if "name" in s:
+            names[s["name"].strip().casefold()] = s["id"]
+    for c in lines:
+        if str(c.get("id")) not in by_id:
+            raise ValueError(f"there is no line {c.get('id')!r}")
+        if set(c) - LINE_CHANGES:
+            raise ValueError(f"line {c['id']}: unknown {sorted(set(c) - LINE_CHANGES)}; "
+                             f"use {sorted(LINE_CHANGES)}")
+        if c.get("kind", "speech") not in ("speech", "song", "nonverbal"):
+            raise ValueError(f"line {c['id']}: kind is speech, song or nonverbal")
+        if c.get("emotion", "original") not in ("original", "calmer", "stronger"):
+            raise ValueError(f"line {c['id']}: emotion is original, calmer or stronger")
+        if "text" in c and not re.search(r"\w", c["text"]):
+            raise ValueError(f"line {c['id']}: no words; to keep the original voice, use kind song")
+    for s in speakers:
+        spk = script.speakers[s["id"]]
+        spk.name, spk.kind = s.get("name", spk.name).strip(), s.get("kind", spk.kind)
+    touched = []
+    for c in lines:
+        u = by_id[str(c["id"])]
+        if "text" in c:
+            u.translation, u.locked = re.sub(r"\s+", " ", c["text"]).strip(), True
+        if "speaker" in c:
+            who = str(c["speaker"]).strip()
+            spk_id = who if who in script.speakers else names.get(who.casefold())
+            if spk_id is None:                  # someone new
+                n = 0
+                while f"speaker_{n}" in script.speakers:
+                    n += 1
+                spk_id = f"speaker_{n}"
+                script.speaker(spk_id).name = who
+                names[who.casefold()] = spk_id
+            u.speaker = spk_id
+        u.kind = c.get("kind", u.kind)
+        u.emotion, u.delivery = c.get("emotion", u.emotion), c.get("delivery", u.delivery)
+        if c.get("again"):
+            u.take += 1
+        u.flags = []
+        touched.append(u)
+    return touched
 
 
 def _cut_line(u: Utterance, pieces: list[dict]) -> list[tuple[Utterance, str]]:

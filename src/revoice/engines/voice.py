@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import zlib
 from pathlib import Path
@@ -9,9 +10,10 @@ from pathlib import Path
 import numpy as np
 
 from .. import dsp, media
+from ..atomic import write_text
 from ..languages import LANGUAGES
-from .base import OutOfCredits, VoiceEngine, env
-from .rest import request, request_json
+from .base import OutOfCredits, Refused, VoiceEngine, env
+from .rest import HTTPError, refused, request, request_json
 
 
 def arousal(line: Path | None, reference: Path | None) -> float:
@@ -74,7 +76,6 @@ class WorkerVoice(VoiceEngine):
         raise NotImplementedError
 
     def _worker(self):
-        import json
         import os
         import subprocess
         if self._proc is None or self._proc.poll() is not None:
@@ -91,7 +92,6 @@ class WorkerVoice(VoiceEngine):
         return self._proc
 
     def _ask(self, req: dict) -> dict:
-        import json
         proc = self._worker()
         proc.stdin.write(json.dumps(req) + "\n")
         proc.stdin.flush()
@@ -302,9 +302,15 @@ class ElevenLabsVoice(VoiceEngine):
             body["voice_settings"] = {"stability": 0.5, "similarity_boost": 0.75}
         if self.model_id not in ("eleven_multilingual_v2",):
             body["language_code"] = self.ctx.options.target_lang
-        mp3 = request("POST", f"{self.base}/text-to-speech/{voice_id}"
-                              "?output_format=mp3_44100_128",
-                      headers=self.headers, json_body=body)
+        try:
+            mp3 = request("POST", f"{self.base}/text-to-speech/{voice_id}"
+                                  "?output_format=mp3_44100_128",
+                          headers=self.headers, json_body=body)
+        except HTTPError as e:
+            if refused(e.body):
+                raise Refused("ElevenLabs", [utterance], self.ctx.options.start or 0.0,
+                              kept=False) from None
+            raise
         tmp = Path(out).with_suffix(".mp3")
         tmp.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_bytes(mp3)
@@ -344,8 +350,19 @@ class DialogueVoice(WorkerVoice):
     LETTERS = 1800          # per request; the service is unreliable above 2000
     VOICES = 10             # per request, its limit
     # Tried and good, in this order. Other languages use the most used voices of the library.
-    CAST = {"nl": {"child": ["94W4cf0CMSgymY1uoRiX"], "female": ["D6MRWCKoavI2xUJXmaCb"],
-                   "male": ["eQIVHCAcQuAFeJps0K5l"]}}
+    # Written out in full for Dutch, so that a film is cast the same on every computer.
+    CAST = {"nl": {
+        "child": ["94W4cf0CMSgymY1uoRiX", "OlBRrVAItyi00MuGMbna", "EjNgEkMEjlQoSbUC5NeT",
+                  "OtEfb2LVzIE45wdYe54M", "diwmCoikrXSjiTKbIHz9", "mg9npuuaf8WJphS6E0Rt",
+                  "2bNrEsM0omyhLiEyOwqY", "7qdUFMklKPaaAVMsBTBt", "XCOm4Hr4NoqIsKeVFU2y",
+                  "fhanKiMm3UwoLV7DVYQm"],
+        "female": ["D6MRWCKoavI2xUJXmaCb", "OlBRrVAItyi00MuGMbna", "tfweP7lGJyLeNV9dH1Rm",
+                   "mNOlrB5V39qx4wQwSjG3", "8B6lPskx1bcErhNkFdqo", "KhYneopLIEaUSIqd0XIG",
+                   "3fjjbhBA9yI42Aoj0o18", "T1uvaoKN7LLhSt9tmJUv"],
+        "male": ["eQIVHCAcQuAFeJps0K5l", "fzC7H9Y1bPn3gzVLtghe", "AVIlLDn2TVmdaDycgbo3",
+                 "jfwdd64Nlhnj6vcFqRHZ", "tvFp0BgJPrEXGoDhDIA4", "49dczJmfGX7RoeudoOPi",
+                 "cblS8WYNsiBLGnlV6jjx", "gdTrLNuwWUaxC0z5n1j7", "DYfqtQfWhbc1Z0SLiCWw",
+                 "UdwnkJaZxPCOeR3qITvA"]}}
     ANY = {"child": ["cgSgspJ2msm6clMCkdW9"], "female": ["EXAVITQu4vr4xnSDxMaL"],
            "male": ["CwhRBWXzGAHq8TQ4Fs17"]}
 
@@ -431,16 +448,45 @@ class DialogueVoice(WorkerVoice):
     def _voice_of(self, speaker_id: str) -> str:
         return self._cast.get(speaker_id) or self._voices("male")[0]
 
+    @property
+    def _refusals(self) -> Path:
+        return self.ctx.path("lines", "dialogue", "refused.json")
+
+    def _refused(self) -> list[dict[str, str]]:
+        """What the service refused before: per request, the words of every line in it."""
+        try:
+            return json.loads(self._refusals.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+
+    def _check_refused(self, lines: list) -> None:
+        """Never send refused words twice: one of the lines must have changed first."""
+        now = {u.id: self._said(u, u.translation) for u in lines}
+        for words in self._refused():
+            same = [u for u in lines if now[u.id] == words.get(u.id)]
+            if len(same) == len(words) and \
+                    any(not self._path(u, u.translation).exists() for u in same):
+                raise Refused("ElevenLabs", same,
+                              self.ctx.options.start or 0.0)
+
     def _perform(self, lines: list, only: set | None = None) -> None:
         """Have (line, text) pairs played as one conversation, and keep a file per line."""
         import base64
-        data = request_json(
-            "POST", f"{self.base}/text-to-dialogue/with-timestamps?output_format=mp3_44100_128",
-            headers=self.headers, json_body={
-                "inputs": [{"text": self._said(u, t), "voice_id": self._voice_of(u.speaker)}
-                           for u, t in lines],
-                "model_id": self.model_id, "language_code": self.ctx.options.target_lang,
-                "settings": {"stability": 0.4}, "seed": 7 + max(u.take for u, _ in lines)})
+        try:
+            data = request_json(
+                "POST", f"{self.base}/text-to-dialogue/with-timestamps?output_format=mp3_44100_128",
+                headers=self.headers, json_body={
+                    "inputs": [{"text": self._said(u, t), "voice_id": self._voice_of(u.speaker)}
+                               for u, t in lines],
+                    "model_id": self.model_id, "language_code": self.ctx.options.target_lang,
+                    "settings": {"stability": 0.4}, "seed": 7 + max(u.take for u, _ in lines)})
+        except HTTPError as e:
+            if not refused(e.body):
+                raise
+            write_text(self._refusals, json.dumps(
+                [*self._refused(), {u.id: self._said(u, t) for u, t in lines}], ensure_ascii=False))
+            raise Refused("ElevenLabs", [u for u, _ in lines],
+                          self.ctx.options.start or 0.0) from None
         tmp = self.ctx.path("lines", "dialogue", "performance.mp3")
         tmp.write_bytes(base64.b64decode(data["audio_base64"]))
         audio = media.load_audio(tmp, channels=1)
@@ -480,6 +526,7 @@ class DialogueVoice(WorkerVoice):
 
     def perform(self, lines: list) -> None:
         """Play all lines of the film, scene by scene. Scenes that were played before are kept."""
+        self._check_refused(lines)
         todo, scene, voices = [], [], set()
 
         def close(at: int) -> None:
