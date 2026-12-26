@@ -26,7 +26,7 @@ from .languages import LANGUAGES, from_container_tag, resolve
 from .lock import JobLock
 from .parts import default_jobs_root
 from .options import LOUDNESS_PRESETS, Options, format_time
-from .script import Render, Script, Utterance, Word
+from .script import Render, Script, Speaker, Utterance, Word
 from .subtitles import Cue, cut_cues, find_subtitles, overlapping_text, read_srt, subtitle_language, write_srt
 
 SR = media.SR
@@ -611,6 +611,7 @@ class Job:
                 translator = None
         self.progress.emit("voice", 0.01, f"using {eng.name}")
         talking = {u.speaker for u in script.speech()}
+        self._sample_new_voices(script)
         self._prepare_speakers(script, eng, talking)
         lines = [u for u in script.speech() if u.translation]
         names = {k: s.name for k, s in script.speakers.items()}
@@ -695,9 +696,9 @@ class Job:
             if score[u.id] < 0.8:
                 u.flags.append("unclear: some words may be hard to understand")
 
-    def rerender_line(self, line_id: str) -> tuple[Utterance, float | None]:
+    def rerender_line(self, line_id: str) -> tuple[Utterance, Speaker]:
         """Record one line again after a review edit. Returns the line with its new take and the
-        speaker's measured speech rate; the caller stores them in the script (the review app is the
+        speaker, whose voice may be new; the caller stores them in the script (the review app is the
         only writer of script.json while someone is editing). Call `close_review()` when done."""
         script = self.script()
         u = next((x for x in script.utterances if x.id == line_id), None)
@@ -705,11 +706,18 @@ class Job:
             raise ValueError(f"line {line_id} has no translation to record")
         if self._review_voice is None:
             self._review_voice = self._engine("voice", "voice", script.target_lang)
+        self._sample_new_voices(script)
         self._prepare_speakers(script, self._review_voice, {u.speaker})
         u.locked = True             # the person chose these words: never replace them
         u.flags = []
         self._render_line(script, u, self._review_voice, None)
-        return u, script.speaker(u.speaker).words_per_second
+        return u, script.speaker(u.speaker)
+
+    def _sample_new_voices(self, script: Script) -> None:
+        """Someone who came in with a correction has no sample of their voice yet."""
+        talking = {u.speaker for u in script.speech()}
+        if any(s.voice_ref is None and s.id in talking for s in script.speakers.values()):
+            self._build_voice_refs(script, Path(self.state["stems"]["dialogue"]))
 
     def _prepare_speakers(self, script: Script, eng, talking: set[str]) -> None:
         for spk in script.speakers.values():
@@ -722,8 +730,7 @@ class Job:
         with self.lock:
             script = self.script()
             touched = apply_changes(script, lines, speakers or [])
-            if any(s.voice_ref is None for s in script.speakers.values()):
-                self._build_voice_refs(script, Path(self.state["stems"]["dialogue"]))
+            self._sample_new_voices(script)
             script.save(self.script_path)
             if not touched or not self._done("voice"):
                 return [u.id for u in touched]      # the voice step still has to come by
@@ -788,6 +795,38 @@ class Job:
                     seconds += u.duration
             if seconds >= 1.0:          # less says more about the words than about the voice
                 out[spk] = dsp.tone_match(np.concatenate(orig), np.concatenate(takes), SR)
+        return out
+
+    def _echoes(self, rendered: list[Utterance]) -> list[float | None]:
+        """Per line, how much room echo (dB) it needs to sound like the original scene. One line says
+        too little about a room, so its neighbours count too, and in a noisy scene the whole film."""
+        if self.options.echo == "none" or not rendered:
+            return [None] * len(rendered)
+        sr = 16_000
+        dialogue = media.load_audio(self.state["stems"]["dialogue"], channels=1, sr=sr)[:, 0]
+        ir, heard = dsp.room(sr, level_db=0.0)[:, 0], []
+        for u in rendered:
+            line = dialogue[int(u.start * sr):int(u.end * sr)]
+            if not dsp.is_clean(line, sr):
+                continue
+            take = media.load_audio(self.dir / u.render.path, channels=1, sr=sr)[:, 0]
+            wet = dsp.convolve(take, ir)[: len(take)]
+            heard.append((u.start, dsp.falls(line, sr), [
+                dsp.falls(take + wet * 10 ** (db / 20), sr) for db in dsp.ECHO_LEVELS]))
+
+        def level(lines: list) -> float | None:
+            return dsp.echo_level(np.concatenate([x[1] for x in lines]),
+                                  [np.concatenate(t) for t in zip(*(x[2] for x in lines))])
+
+        if len(heard) < 4:          # too little to go by: a dry voice stands out less than an echo
+            return [None] * len(rendered)
+        usual = level(heard)
+        out = []
+        for u in rendered:
+            near = next((n for n in ([x for x in heard if abs(x[0] - u.start) < reach]
+                                     for reach in (20, 60)) if len(n) >= 4), None)
+            db = level(near) if near else usual
+            out.append(db if db is None or self.options.echo == "match" else db - 6)
         return out
 
     def _render_line(self, script: Script, u: Utterance, eng, translator) -> None:
@@ -883,7 +922,8 @@ class Job:
         keep = np.ones(n, np.float32)       # 1 = keep original dialogue, 0 = replaced
         ramp = int(0.03 * SR)
         rendered = [u for u in script.speech() if u.translation and u.render]
-        tones, echo = self._tones(rendered, dialogue), dsp.room(SR)
+        tones, echo = self._tones(rendered, dialogue), dsp.room(SR, level_db=0.0)
+        echoes = self._echoes(rendered)
         for i, u in enumerate(rendered):
             line = media.load_audio(self.dir / u.render.path, channels=1)[:, 0]
             if u.speaker in tones:
@@ -904,8 +944,15 @@ class Job:
             seg = dsp.fade(line[: b - a] * gain, SR)
             placed = seg[:, None] * lr[None, :]
             dub[a:b] += placed
-            tail = np.stack([dsp.convolve(placed[:, c], echo[:, c]) for c in (0, 1)], axis=1)
-            dub[a:a + len(tail)] += tail[: n - a]
+            if echoes[i] is not None:
+                # From where the voice is, and only as wide as the original: film dialogue mostly
+                # comes from the middle, and an echo all around it sounds like another place.
+                mid = dsp.convolve(seg, echo.sum(axis=1) / np.sqrt(2))
+                side = dsp.convolve(seg, (echo[:, 0] - echo[:, 1]) / np.sqrt(2))
+                width = 10 ** (min(0.0, dsp.rms_db(orig[:, 0] - orig[:, 1])
+                                   - dsp.rms_db(orig[:, 0] + orig[:, 1])) / 20)
+                tail = mid[:, None] * lr + (side * width)[:, None] * np.array([1, -1], np.float32)
+                dub[a:a + len(tail)] += (tail * 10 ** (echoes[i] / 20))[: n - a].astype(np.float32)
             # Mute the original voice under the line (and under any spill past its end).
             m0 = max(0, int((u.start - 0.05) * SR))
             m1 = min(n, max(b, int(u.end * SR)) + int(0.08 * SR))

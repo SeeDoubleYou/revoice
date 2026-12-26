@@ -109,7 +109,8 @@ corrections. `--redo mix` is free. `--redo voice` keeps recordings whose words a
 - **"Don't press Continue or Try again in the app while I'm working on this dub."** While a command runs,
   the app says "Being worked on outside the app" and has no such button. Between commands, for example
   while you are reading lines or changing refused ones, the app shows the dub as paused and does have it.
-  Continuing there would record the lines you haven't corrected yet. Say when you're done with it.
+  Continuing there would record the lines you haven't corrected yet. The app warns when a dub was last
+  worked on outside it, but it doesn't stop them. Say when you're done with it.
 - If the app itself runs the dub, they can use its Pause and Continue freely, and you stay off it.
 
 **While it runs,** a short message after every step and at least every half hour in the long ones: what is
@@ -120,8 +121,13 @@ all lines and redoes the unclear ones. That is normal.
 **When it needs them:** say in the first sentence what they have to do, such as "AudioShake is out of
 credits. Add some here: ... and tell me to continue."
 
+**If they want to do it themselves,** the app can do nearly everything the command line can: with "Let me read
+the lines before they are recorded" they correct lines, voices and songs before anything is spoken, and its
+Help page explains the services and costs. Offer to look over the lines for them.
+
 **At the end:** where the file is, which lines you softened or left in the original language, how many
-lines are flagged, and what you didn't check. Ask which lines or voices sound wrong. They can fix lines
+lines are flagged, and what you didn't check. Ask which lines or voices sound wrong. If the voices stand apart
+from the scene, `--redo mix --echo less` costs nothing. They can fix lines
 themselves with Review in the app; tell them that recording a line again with a paid voice costs credits.
 
 ## The same film on another computer
@@ -168,7 +174,7 @@ What was used for *Home Alone* (1:42:54, English to Dutch, December 2026):
   credits. Add one for what you change.
 - Anything that pays must survive being stopped: store what was bought before going on, and never buy it
   twice.
-- A new switch or option goes in the README's tables in the same change; a new way to stop goes in the
+- A new switch or option goes in the app too, and in the README's tables in the same change; a new way to stop goes in the
   table above.
 - Never commit keys, films, subtitles or recordings.
 - Restart the app after a change (Ctrl+C, `revoice ui`). Not while a dub runs.

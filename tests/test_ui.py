@@ -428,3 +428,61 @@ def test_a_dub_an_agent_works_on_is_left_alone(client, clip):
             assert "working on this dub" in client("POST", f"jobs/{job}/{path}", {}, status=409)["error"]
         client("DELETE", f"jobs/{job}", status=409)
     assert client("GET", f"jobs/{job}")["status"] == "done"
+
+
+def test_read_and_correct_the_lines_before_they_are_recorded(client, clip):
+    job = _dub(client, clip, check=True)
+    d = client.wait(job, "paused")
+    assert d["check"] and d["lines_ready"] and not clip.with_name("clip.en.mp4").exists()
+    a, b, *_ = client("GET", f"jobs/{job}/lines")["lines"]
+    assert a["take"] is None
+    client("POST", f"jobs/{job}/correct", {"lines": [
+        {"id": a["id"], "text": "Where are they?", "speaker": "Kevin", "delivery": "scared"},
+        {"id": b["id"], "kind": "song"}], "speakers": [{"id": "S1", "name": "Kate", "kind": "woman"}]})
+    e = client("POST", f"jobs/{job}/correct", {"lines": [{"id": "nope", "text": "x"}]}, status=400)
+    assert "no line" in e["error"]
+    client("POST", f"jobs/{job}/resume", {})
+    assert client.wait(job, "done")["dubbed"] == 1
+    data = client("GET", f"jobs/{job}/lines")
+    line = data["lines"][0]
+    assert data["speakers"][line["speaker"]] == "Kevin" and line["delivery"] == "scared"
+    assert line["take"] and "Where are they?" in clip.with_name("clip.2.en.srt").read_text("utf-8")
+
+    # Now that it is finished: a new character, and a line that keeps its original sound.
+    client("POST", f"jobs/{job}/lines/{b['id']}/record",
+           {"text": "Gone", "new_speaker": "Buzz", "emotion": "original", "delivery": "loud"})
+    data = client("GET", f"jobs/{job}/lines")
+    assert data["speakers"][data["lines"][1]["speaker"]] == "Buzz" and data["edited"]
+    client("POST", f"jobs/{job}/correct", {"lines": [{"id": a["id"], "kind": "song"}]})
+    client("POST", f"jobs/{job}/correct", {"lines": [{"id": a["id"], "text": "x"}]}, status=409)
+    client("POST", f"jobs/{job}/update", {})
+    assert client.wait(job, "done")["dubbed"] == 1
+
+    # A step again: translating again stops at the lines when asked to.
+    client("POST", f"jobs/{job}/redo", {"step": "translate", "check": True})
+    assert client.wait(job, "paused")["check"]
+    client("POST", f"jobs/{job}/redo", {"step": "nonsense"}, status=400)
+
+
+def test_refused_lines_can_be_changed_in_the_app(client, clip):
+    from revoice.pipeline import default_jobs_root
+    job = _dub(client, clip, check=True)
+    client.wait(job, "paused")
+    ui = default_jobs_root() / job / "ui.json"
+    ui.write_text(json.dumps({**json.loads(ui.read_text()), "status": "failed", "refused": ["1"],
+                              "error": "ElevenLabs refuses to speak line 1."}))
+    d = client("GET", f"jobs/{job}")
+    assert d["refused"] == ["1"] and d["lines_ready"]
+    client("POST", f"jobs/{job}/correct", {"lines": [{"id": "1", "text": "Milder"}]})
+    client("POST", f"jobs/{job}/resume", {})
+    assert client.wait(job, "done")["refused"] == []
+
+
+def test_other_models_are_kept_with_the_keys(client, monkeypatch):
+    monkeypatch.delenv("REVOICE_CLAUDE_EFFORT", raising=False)
+    client("POST", "keys", {"name": "REVOICE_CLAUDE_EFFORT", "value": "extreme"}, status=400)
+    client("POST", "keys", {"name": "REVOICE_CLAUDE_EFFORT", "value": "low"})
+    get = lambda: {s["name"]: s["value"] for s in client("GET", "system?to=nl")["settings"]}  # noqa: E731
+    assert get()["REVOICE_CLAUDE_EFFORT"] == "low"
+    client("POST", "keys", {"name": "REVOICE_CLAUDE_EFFORT", "value": ""})
+    assert get()["REVOICE_CLAUDE_EFFORT"] == ""

@@ -51,6 +51,7 @@ class Options:
     quality: str = "standard"                 # standard (local or cheap engines) | premium (paid APIs)
     output: str | None = None                 # None: next to the input as "<name>.<lang>.<ext>"
     loudness: str = "match"
+    echo: str = "match"                       # of the room, on new voices: match (the original) | less | none
     lipsync: str = "off"                      # off | closeups (not in this milestone)
     songs: str = "keep"                       # keep: original songs stay; the singing stem is stored
     keep_original_audio: bool = True
@@ -90,6 +91,8 @@ class Options:
             raise ValueError("quality must be 'standard' or 'premium'")
         if self.loudness not in LOUDNESS_PRESETS:
             raise ValueError(f"loudness must be one of {', '.join(LOUDNESS_PRESETS)}")
+        if self.echo not in ("match", "less", "none"):
+            raise ValueError("echo must be 'match', 'less' or 'none'")
         if self.lipsync not in ("off", "closeups"):
             raise ValueError("lipsync must be 'off' or 'closeups'")
         if self.songs != "keep":

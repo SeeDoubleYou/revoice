@@ -60,6 +60,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="match = same loudness as the original track (default)")
     p.add_argument("--lipsync", choices=["off", "closeups"], default="off",
                    help=argparse.SUPPRESS)
+    p.add_argument("--echo", choices=("match", "less", "none"), default="match",
+                   help="room echo on the new voices: as much as in the original scene (default), "
+                        "less, or none")
     p.add_argument("--songs", choices=["keep"], default="keep",
                    help="keep: songs stay in the original language")
     p.add_argument("--device", default="auto", help="auto | cuda | cpu | mps")
@@ -143,7 +146,7 @@ def _options(args, target: str) -> Options:
     o = Options(target_lang=target, source_lang=args.source, subs=args.subs,
                 start=parse_time(args.start), length=parse_time(args.length),
                 quality=args.quality, output=args.output, loudness=args.loudness,
-                lipsync=args.lipsync, songs=args.songs, device=args.device,
+                lipsync=args.lipsync, echo=args.echo, songs=args.songs, device=args.device,
                 audioshake_minutes=args.audioshake_minutes,
                 work_dir=args.work_dir)
     for spec in args.engine:

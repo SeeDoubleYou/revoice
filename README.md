@@ -37,7 +37,7 @@ lives in [`benchmark/`](benchmark/README.md).
 | 3 | `transcribe` | Write down what is said, with word timings, and tell the voices apart. Sung lines are left alone |
 | 4 | `translate` | Check who says each line, then translate with the whole film as context and the subtitles as hints: three versions per line, of different lengths |
 | 5 | `voice` | Speak every line in the character's own voice, fit it in the time of the original (at most about 20 % faster, else a shorter version), listen back, and redo what came out unclear |
-| 6 | `mix` | Mute the original voice under each line, put the new one in its place at the same level and stereo position, match the loudness, write the file |
+| 6 | `mix` | Mute the original voice under each line, put the new one in its place at the same level, stereo position and with the echo of the scene, match the loudness, write the file |
 
 Everything a step makes is saved in a job folder (`~/.revoice/jobs/...`), including `script.json`: every
 line with speaker, timings, source text, subtitle hint, translations, recording and flags. Recordings are
@@ -95,7 +95,7 @@ at the services' own pages before a big job.
 
 You need:
 
-- Python 3.10 to 3.13 (3.12 is what we use)
+- Python 3.10 to 3.13 (3.12 is what we use; Windows: `winget install Python.Python.3.12`)
 - [ffmpeg](https://ffmpeg.org/download.html) on the PATH (Windows: `winget install ffmpeg`, macOS:
   `brew install ffmpeg`, Linux: your package manager)
 - for the services on your own computer, an NVIDIA graphics card with 6 GB, and about 40 GB of free disk
@@ -165,8 +165,15 @@ Keep its terminal window open; you can close the page.
 | Original language | Normally detected |
 | Loudness | See `--loudness` below |
 | Extra subtitles | An `.srt` file as a translation hint; any name and language |
+| Let me read the lines before they are recorded | The dub stops after translating, so that you can correct lines before a paid voice speaks them |
 | Minutes of the film for AudioShake, at most | Only with Demucs + AudioShake |
+| Speaking faster to fit the time | At most 10, 20 (usual) or 30 % |
+| Echo on the new voices | As in the original scene (usual), less, or none. Can be changed afterwards for free: "Do a step again", "Put the film together" |
+| Work with | The graphics card, or the processor only |
+| Keep the original sound as a second track | On by default |
 | Save the new file as | Normally next to the original |
+
+Above the button is an estimate of what the paid services cost for this film.
 
 A dropped file is looked up in your usual folders, and copied into `~/.revoice/uploads` if it isn't there,
 because a web page can't see where a file lives. Choosing it with the button skips that copy.
@@ -174,13 +181,25 @@ because a web page can't see where a file lives. Choosing it with the button ski
 **Working.** Six steps with the time left, and finished lines to listen to. Pause and continue at any time;
 further films wait in line.
 
+**Reading the lines.** With the box above ticked, or whenever a dub is paused after translating: change the
+words, who says a line (also someone new), how it is played, and whether the original sound stays, such as for
+songs and television. Under "Who is who" you set names and the kind of voice (man, woman, boy, girl). Then
+press **Record the voices**.
+
+**Refused lines.** When ElevenLabs refuses lines, the app shows them under "Change these lines".
+
 **Done.** Play the film with the new or the original sound, with marks at lines worth a listen. The file is
 already written.
 
-**Review.** Change the words, the voice or the emotion (as the original, calmer, stronger) of a line,
-record just that line again, then press **Update file**. "Sounds fine, next" takes a mark away.
+**Review.** Change the words, the voice, the emotion (as the original, calmer, stronger) or the way of
+playing of a line, record just that line again, or keep the original sound there. Then press **Update file**. "Sounds fine, next" takes a mark away.
 
 **Dub the next part** on a finished part carries on where it stopped.
+
+**Do a step again** is under a paused or finished dub, and says what it costs and what is lost.
+
+**Settings** has the keys, the voice engines to install and, for who wants them, other models. **Help** has
+the services, the costs, tips, and a text to give to an agent.
 
 Dubs started on the command line show up here too. While a command or an agent works on one, the app says
 "Being worked on outside the app" and leaves it alone.
@@ -204,6 +223,7 @@ revoice FILE [FILE or FOLDER ...] [switches]
 | `--continue` | Dub the next part, from where the last one stopped, and join them. With `--length`: how much. It keeps the services and subtitles of the part before |
 | `-o FILE`, `--output FILE` | The new file (default: `Movie.nl.mkv` next to the original) |
 | `--loudness PRESET` | `match` (default): as loud as the original; `home` (-18 LUFS): laptops and TVs; `web` (-16): web clips; `ebu` (-23) and `atsc` (-24): broadcast |
+| `--echo match\|less\|none` | Room echo on the new voices: as much as in the original scene (default), less, or none. To change it later, for free: the same command with `--redo mix` |
 | `--songs keep` | Songs stay in the original language; the only choice for now |
 | `--until STEP` | Stop after this step. `--until translate` lets you read the lines before a paid voice speaks them |
 | `--redo STEP` | Do this step and everything after it again. See the warning below |
@@ -260,7 +280,8 @@ Claude or a local model, those subtitles are the translation, so ReVoice says so
 
 ## Correcting lines
 
-In the app: **Review**, once a dub is finished. On the command line at any moment after `transcribe`:
+In the app: **Read the lines** before the voices are recorded, **Review** once a dub is finished. On the
+command line at any moment after `transcribe`:
 
 ```bash
 revoice jobs                                   # the name of the dub
@@ -327,6 +348,8 @@ original voice was kept).
 - **One at a time:** the app and the command line never work on the same dub at once.
 
 ## Settings outside the command
+
+The models can also be chosen in the app, under Settings, Other models. An environment variable wins.
 
 | Environment variable | What it does |
 |---|---|

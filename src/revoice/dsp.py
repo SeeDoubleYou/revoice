@@ -146,8 +146,8 @@ def tone_match(original: np.ndarray, takes: np.ndarray, sr: int, limit_db: float
 
 
 def room(sr: int, seconds: float = 0.38, level_db: float = -13.0) -> np.ndarray:
-    """The echo of an ordinary room, for left and right. Added to a dry take, it sounds as if it was
-    said in the scene instead of in a booth."""
+    """The echo of an ordinary room, for left and right. A little of it, `echo_level` says how much,
+    makes a dry take sound as if it was said in the scene instead of in a booth."""
     t = np.arange(int(sr * seconds * 1.05)) / sr
     noise = np.random.default_rng(3).standard_normal((len(t), 2))
     ir = noise * (np.exp(-6.9 * t / seconds) * (t > 0.012))[:, None]
@@ -155,6 +155,47 @@ def room(sr: int, seconds: float = 0.38, level_db: float = -13.0) -> np.ndarray:
     shape = (f > 150) / np.sqrt(1 + (f / 4500) ** 4)
     ir = np.fft.irfft(np.fft.rfft(ir, axis=0) * shape[:, None], n=len(t), axis=0)
     return ir / np.sqrt((ir ** 2).sum(axis=0)) * 10 ** (level_db / 20)
+
+
+ECHO_LEVELS = (-34.0, -28.0, -25.0, -22.0, -19.0)       # dB; the first is as good as none
+
+
+def falls(x: np.ndarray, sr: int) -> np.ndarray:
+    """How far the sound falls in a tenth of a second, in dB, at every moment that somebody speaks.
+    In a dry recording it falls far between two syllables; an echo fills those gaps."""
+    hop, reach = sr // 200, 20
+    k = len(x) // hop
+    if k < reach + 10:
+        return np.zeros(0)
+    power = np.convolve((x[: k * hop].reshape(k, hop) ** 2).mean(axis=1), np.ones(4) / 4, "same")
+    db = 10 * np.log10(power + 1e-9)
+    top = np.percentile(db, 95)
+    db = np.maximum(db, top - 35)       # below that it is about noise, not about echo
+    loud = db[:-reach] > top - 15
+    return (db[:-reach] - db[reach:])[loud]
+
+
+def is_clean(x: np.ndarray, sr: int) -> bool:
+    """Whether a line has silence between its words. Noise under a line fills the gaps like an echo
+    does, and says nothing about the room."""
+    hop = sr // 50
+    k = len(x) // hop
+    if k < 40:
+        return False
+    db = 10 * np.log10((x[: k * hop].reshape(k, hop) ** 2).mean(axis=1) + 1e-9)
+    return float(np.percentile(db, 95) - np.percentile(db, 8)) > 25
+
+
+def echo_level(original: np.ndarray, takes: list[np.ndarray]) -> float | None:
+    """How much `room` echo (dB) makes takes fall silent like the original does; None: they need no
+    more. `original` holds its `falls`, `takes` those of the takes with each of ECHO_LEVELS."""
+    if not len(original) or not all(len(t) for t in takes):
+        return None
+    want = np.percentile(original, 90)
+    have = np.minimum.accumulate([np.percentile(t, 90) for t in takes])     # more echo, less fall
+    if want >= have[0]:
+        return None
+    return float(np.interp(-want, -have, ECHO_LEVELS))
 
 
 def pitch_track(x: np.ndarray, sr: int, frame: float = 0.04, hop: float = 0.01,

@@ -15,6 +15,17 @@ KEYS = {
     "ELEVENLABS_API_KEY": "ElevenLabs (voices and listening)",
     "AUDIOSHAKE_API_KEY": "AudioShake (sound separation)",
 }
+# Which model does the work, for who wants another one than the usual.
+SETTINGS = {
+    "REVOICE_CLAUDE_MODEL": "Claude model that translates",
+    "REVOICE_CLAUDE_EFFORT": "How hard Claude thinks: low, medium, high, xhigh or max",
+    "REVOICE_OLLAMA_MODEL": "Ollama model that translates",
+    "OLLAMA_HOST": "Address where Ollama runs",
+    "REVOICE_WHISPER_MODEL": "Whisper model that listens",
+    "REVOICE_SCRIBE_MODEL": "Scribe model that listens",
+    "REVOICE_PYANNOTE_MODEL": "pyannote model that tells voices apart",
+    "REVOICE_ELEVENLABS_MODEL": "ElevenLabs model for clones",
+}
 _from_file: set[str] = set()        # names this process took from the file, not the environment
 
 
@@ -31,7 +42,7 @@ def _read() -> dict[str, str]:
         data = json.loads(_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return {k: v for k, v in data.items() if k in KEYS and isinstance(v, str) and v}
+    return {k: v for k, v in data.items() if (k in KEYS or k in SETTINGS) and isinstance(v, str) and v}
 
 
 def load_into_env() -> None:
@@ -54,9 +65,11 @@ def write_private(path: Path, text: str) -> None:
 
 def save(name: str, value: str) -> None:
     """Store a key, or remove it when `value` is empty. Takes effect at once."""
-    if name not in KEYS:
+    if name not in KEYS and name not in SETTINGS:
         raise ValueError(f"unknown key {name}")
     value = value.strip()
+    if name == "REVOICE_CLAUDE_EFFORT" and value not in ("", "low", "medium", "high", "xhigh", "max"):
+        raise ValueError("Choose low, medium, high, xhigh or max.")
     data = _read()
     if value:
         data[name] = value
@@ -75,3 +88,10 @@ def status() -> list[dict]:
     return [{"name": n, "label": label, "set": bool(os.environ.get(n)),
              "source": "app" if n in _from_file else "environment" if os.environ.get(n) else None}
             for n, label in KEYS.items()]
+
+
+def settings() -> list[dict]:
+    """The other settings with their values; empty means the usual one."""
+    return [{"name": n, "label": label, "value": os.environ.get(n, ""),
+             "source": "app" if n in _from_file else "environment" if os.environ.get(n) else None}
+            for n, label in SETTINGS.items()]

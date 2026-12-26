@@ -290,3 +290,17 @@ def test_scenes_are_put_back_where_they_were():
                        [(0, 100), (500, 700)], 10)
     assert out[50, 0] == out[600, 0] == 1 and not out[100:500].any() and not out[700:].any()
     assert out[0, 0] == 1 and out[500, 0] == 0 and np.abs(np.diff(out[500:700, 0])).max() <= 0.11
+
+
+def test_the_amount_of_echo_is_heard():
+    import numpy as np
+    from revoice import dsp
+    sr, rng = 16_000, np.random.default_rng(5)
+    t = np.arange(20 * sr) / sr
+    dry = (rng.normal(0, 0.1, len(t)) * (np.sin(2 * np.pi * 2.3 * t) > 0)).astype(np.float32)
+    ir = dsp.room(sr, level_db=0.0)[:, 0]
+    wet = lambda db: dry + dsp.convolve(dry, ir)[: len(dry)] * 10 ** (db / 20)  # noqa: E731
+    takes = [dsp.falls(wet(db), sr) for db in dsp.ECHO_LEVELS]
+    assert abs(dsp.echo_level(dsp.falls(wet(-22), sr), takes) + 22) < 0.5
+    assert dsp.echo_level(dsp.falls(wet(-5), sr), takes) == -19       # never more than a little
+    assert dsp.echo_level(dsp.falls(dry, sr), takes) is None

@@ -25,8 +25,8 @@ from ..languages import LANGUAGES, resolve
 from ..lock import Busy, is_busy
 from ..options import Options, format_time, parse_time
 from .. import parts
-from ..pipeline import default_jobs_root, job_id
-from ..script import Render, Script, Utterance
+from ..pipeline import STAGES, apply_changes, default_jobs_root, job_id
+from ..script import Render, Script, Speaker, Utterance
 
 PAUSE_GRACE = 60            # seconds a worker gets to stop by itself after Pause
 REVIEW_IDLE = 300           # seconds a loaded voice model stays in memory between re-records
@@ -229,9 +229,15 @@ class JobManager:
                 "status": status, "overall": overall, "ahead": ahead,
                 "target": target, "target_name": LANGUAGES[target].name,
                 "source_name": LANGUAGES[source].name if source in LANGUAGES else None,
-                "engines": st.get("engines", {}),
+                "engines": st.get("engines", {}), "echo": opts.get("echo", "match"),
                 "error": ui.get("error") if status in ("failed", "paused") else None,
                 "credits": ui.get("credits") if status == "paused" else None,
+                # The lines can be read and corrected before (or while) they are recorded.
+                "lines_ready": status in ("paused", "failed") and "translate" in st.get("done", []),
+                "check": status == "paused" and ui.get("status") == "check",
+                "refused": ui.get("refused") or [] if status == "failed" else [],
+                # Run outside the app since: whoever did that may not be finished with it.
+                "outside": live is None and self._newer(folder / "job.json", folder / "ui.json"),
                 "needs_setup": bool(ui.get("needs_setup")) and status == "failed",
                 # A command or an agent works on it, outside the app.
                 "busy": live is None and is_busy(folder),
@@ -239,6 +245,10 @@ class JobManager:
                 "seconds": st.get("seconds"), "duration": st.get("media", {}).get("duration"),
                 "changed": max(p.stat().st_mtime for p in
                                (folder / "ui.json", folder / "job.json") if p.exists())}
+
+    @staticmethod
+    def _newer(a: Path, b: Path) -> bool:
+        return a.exists() and (not b.exists() or a.stat().st_mtime > b.stat().st_mtime + 2)
 
     def list(self) -> list[dict]:
         root = default_jobs_root()
@@ -312,7 +322,8 @@ class JobManager:
 
     # ---- running -------------------------------------------------------------------------------
 
-    def start(self, path: str, to: str, options: dict, fresh: bool = False) -> str:
+    def start(self, path: str, to: str, options: dict, fresh: bool = False,
+              check: bool = False) -> str:
         source = Path(path).expanduser().resolve()
         if not source.is_file():
             raise UserError(f"The file {source} was not found.")
@@ -337,10 +348,10 @@ class JobManager:
             folder.mkdir(parents=True, exist_ok=True)
             self._check_free(folder)
             self._enqueue({"id": job, "input": str(source), "options": opts.to_dict(),
-                           "mode": "run", "redo": "prepare" if fresh else None})
+                           "mode": "run", "redo": "prepare" if fresh else None}, check)
         return job
 
-    def carry_on(self, job: str, length: str = "") -> str:
+    def carry_on(self, job: str, length: str = "", check: bool = False) -> str:
         """Dub the next part of the film, and join it to this one."""
         folder = self.folder(job)
         with self.lock:
@@ -355,7 +366,7 @@ class JobManager:
             opts.work_dir = str(default_jobs_root() / new)
             Path(opts.work_dir).mkdir(parents=True, exist_ok=True)
             self._enqueue({"id": new, "input": req["input"], "options": opts.to_dict(),
-                           "mode": "run", "redo": None})
+                           "mode": "run", "redo": None}, check)
         return new
 
     @staticmethod
@@ -370,11 +381,17 @@ class JobManager:
             raise UserError(f"{out.name} already exists. Choose another name.")
         return out
 
-    def _enqueue(self, spec: dict) -> None:
+    def _enqueue(self, spec: dict, check: bool | None = None) -> None:
+        """`check`: stop when the lines are translated, for the person to read them; None: as before."""
         folder = default_jobs_root() / spec["id"]
         ui = _read_json(folder / "ui.json")
+        ui["check"] = ui.get("check", False) if check is None else check
+        done = _read_json(folder / "job.json").get("done", [])
+        again = STAGES.index(spec["redo"]) if spec["redo"] else len(STAGES)
+        translated = "translate" in done and again > STAGES.index("translate")
+        spec["until"] = "translate" if ui["check"] and not translated else "mix"
         ui.update(input=spec["input"], options=spec["options"], status="queued", error=None,
-                  needs_setup=False, credits=None)
+                  needs_setup=False, credits=None, refused=None)
         _write_json(folder / "ui.json", ui)
         live = Live(spec)
         if spec["redo"] != "prepare":       # continuing: what was noted earlier still holds
@@ -401,7 +418,7 @@ class JobManager:
                 if live.status == "pausing":        # Pause was pressed before it had started
                     worker.send({"cmd": "pause"})
             while (msg := worker.read()) is not None:
-                if msg["kind"] in ("result", "paused", "failed"):
+                if msg["kind"] in ("result", "paused", "failed", "check"):
                     outcome = msg
                 elif "step" in msg:
                     with self.lock:
@@ -424,6 +441,7 @@ class JobManager:
                     ui["error"] = outcome.get("message")
                     ui["needs_setup"] = outcome.get("setup", False)
                     ui["credits"] = outcome.get("credits")
+                    ui["refused"] = outcome.get("refused")
                     ui["warnings"] = live.warnings
                     ui["warned_in"] = {w: live.warned_in[w] for w in live.warnings
                                        if w in live.warned_in}
@@ -468,6 +486,28 @@ class JobManager:
                                 "continue. Put it back, or start again from its new place.")
             req["options"]["work_dir"] = str(folder)
             self._enqueue({**req, "mode": "run", "redo": None})
+
+    def redo(self, job: str, step: str, check: bool = False, echo: str = "") -> None:
+        """Do a step and everything after it again."""
+        if step not in STAGES:
+            raise UserError("Unknown step.")
+        with self.lock:
+            if self._live(job):
+                raise UserError("Wait until this dub has finished or pause it first.", 409)
+            folder = self.folder(job)
+            self._check_free(folder)
+            if parts.next_of(job) and step not in ("voice", "mix"):
+                raise UserError("A later part of the film carries on from this one. Remove that part "
+                                "first.", 409)
+            req = self._request(folder)
+            if req is None or not Path(req["input"]).is_file():
+                raise UserError("The original file has moved or was deleted. Put it back first.")
+            req["options"]["work_dir"] = str(folder)
+            if echo:
+                req["options"]["echo"] = echo
+                Options(**req["options"]).validate()
+            self._enqueue({**req, "mode": "run", "redo": step}, check)
+            self._join_later(job)
 
     def delete(self, job: str) -> None:
         """Remove a dub from the app with its working files. The finished film stays."""
@@ -514,11 +554,16 @@ class JobManager:
                 "id": u.id, "start": u.start, "end": u.end, "speaker": u.speaker, "kind": u.kind,
                 "text": u.text, "translation": u.translation or "", "flags": u.flags,
                 "candidates": [c for c in u.candidates if c != u.translation],
-                "edited": u.locked, "emotion": u.emotion,
+                "edited": u.locked, "emotion": u.emotion, "delivery": u.delivery or "",
                 "take": u.render.key if u.render else None,
                 "budget": round(u.end - u.start + min(max(gap, 0), 0.4), 2),
                 "wps": round((spk and spk.words_per_second) or lang.words_per_second, 2)})
+        count: dict[str, int] = {}
+        for u in script.speech():
+            count[u.speaker] = count.get(u.speaker, 0) + 1
         return {"lines": out, "speakers": {k: s.name for k, s in script.speakers.items()},
+                "voices": sorted(({"id": k, "name": s.name, "kind": s.kind, "lines": count.get(k, 0)}
+                                  for k, s in script.speakers.items()), key=lambda v: -v["lines"]),
                 "edited": bool(_read_json(self.folder(job) / "ui.json").get("edited"))}
 
     @staticmethod
@@ -526,13 +571,14 @@ class JobManager:
         if is_busy(folder):
             raise UserError(str(Busy()), 409)
 
-    def _edit(self, job: str) -> tuple[Path, Script]:
-        """A fresh script to change, only while no dub is writing it. Call with the lock held."""
+    def _edit(self, job: str, finished: bool = True) -> tuple[Path, Script]:
+        """A fresh script to change, only while no dub is writing it. Call with the lock held.
+        `finished`: only of a finished dub."""
         if self._live(job):
             raise UserError("Wait until this dub has finished before you change it.", 409)
         folder = self.folder(job)
         self._check_free(folder)
-        if "mix" not in self.state(job).get("done", []):
+        if ("mix" if finished else "translate") not in self.state(job).get("done", []):
             raise UserError("Finish this dub before you change it.", 409)
         return folder, Script.load(folder / "script.json")
 
@@ -540,6 +586,27 @@ class JobManager:
         ui = _read_json(folder / "ui.json")
         if not ui.get("edited"):
             _write_json(folder / "ui.json", {**ui, "edited": True})
+
+    def correct(self, job: str, lines: list[dict], speakers: list[dict]) -> None:
+        """Change the script without recording anything: all of it before the voices are recorded,
+        and in a finished dub who is who and what keeps its original sound."""
+        with self.lock:
+            folder, script = self._edit(job, finished=False)
+            done = self.state(job)["done"]
+            if "mix" in done and any(x.get("kind") not in ("song", "nonverbal") for x in lines):
+                raise UserError("Record this line again to change it.", 409)
+            try:
+                apply_changes(script, lines, speakers)
+            except ValueError as e:
+                raise UserError(f"{str(e)[:1].upper()}{str(e)[1:]}.") from None
+            script.save(folder / "script.json")
+            if "mix" in done:
+                if lines:
+                    self._mark_edited(folder)
+            elif "voice" in done and lines:     # the recordings no longer all hold
+                state = self.state(job)
+                state["done"].remove("voice")
+                _write_json(folder / "job.json", state)
 
     def rename_voice(self, job: str, speaker: str, name: str) -> None:
         with self.lock:
@@ -556,7 +623,8 @@ class JobManager:
             _find(script, line).flags = []
             script.save(folder / "script.json")
 
-    def record(self, job: str, line: str, text: str, speaker: str, emotion: str) -> None:
+    def record(self, job: str, line: str, text: str, speaker: str, emotion: str,
+               delivery: str | None = None, new_speaker: str = "") -> None:
         """Store an edited line and record it again in the character's voice."""
         text = re.sub(r"\s+", " ", text).strip()
         if not re.search(r"\w", text):
@@ -570,14 +638,17 @@ class JobManager:
                                     "Re-record this line when it has finished or is paused.", 409)
                 folder, script = self._edit(job)
                 u = _find(script, line)
-                if speaker not in script.speakers:
+                if speaker not in script.speakers and not new_speaker.strip():
                     raise UserError("Unknown voice.")
                 before = json.dumps(script.to_dict())
-                same = (u.translation, u.speaker, u.emotion) == (text, speaker, emotion)
-                if same and u.render:
+                delivery = u.delivery if delivery is None else delivery.strip()[:200]
+                was = (u.translation, u.speaker, u.emotion, u.delivery)
+                apply_changes(script, [{"id": line, "text": text, "emotion": emotion,
+                                        "speaker": new_speaker.strip()[:60] or speaker,
+                                        "delivery": delivery, "kind": "speech"}], [])
+                speaker = u.speaker
+                if was == (u.translation, u.speaker, u.emotion, u.delivery) and u.render:
                     u.take += 1             # same words again: ask for another take
-                u.translation, u.speaker, u.emotion = text, speaker, emotion
-                u.kind = "speech"
                 script.save(folder / "script.json")
             reply = None
             try:
@@ -596,10 +667,16 @@ class JobManager:
                     if ok:
                         u.render = Render(**reply["line"]["render"])
                         u.flags, u.locked = reply["line"]["flags"], True
-                        script.speakers[speaker].words_per_second = reply["wps"]
+                        heard = Speaker(**reply["speaker"])
+                        spk = script.speakers[speaker]
+                        spk.words_per_second = heard.words_per_second
+                        spk.voice_ref = heard.voice_ref
+                        spk.voice_ref_seconds = heard.voice_ref_seconds
                     else:
-                        old = _find(Script.from_dict(json.loads(before)), line)
-                        script.utterances[script.utterances.index(u)] = old
+                        was = Script.from_dict(json.loads(before))
+                        script.utterances[script.utterances.index(u)] = _find(was, line)
+                        if speaker not in was.speakers:
+                            script.speakers.pop(speaker, None)
                     script.save(folder / "script.json")
                     if ok:
                         self._mark_edited(folder)
@@ -644,12 +721,15 @@ class JobManager:
                                 "the dub.")
             req["options"]["work_dir"] = str(folder)
             self._enqueue({**req, "mode": "run", "redo": "mix"})
-            # The later parts are joined to this one: their file changes too.
-            while (job := parts.next_of(job)) and not self._live(job) \
-                    and parts.is_done(self.state(job)):
-                later = self._request(self.folder(job))
-                later["options"]["work_dir"] = str(self.folder(job))
-                self._enqueue({**later, "mode": "run", "redo": "mix"})
+            self._join_later(job)
+
+    def _join_later(self, job: str) -> None:
+        """The later parts are joined to this one: their file changes too."""
+        while (job := parts.next_of(job)) and not self._live(job) \
+                and parts.is_done(self.state(job)):
+            later = self._request(self.folder(job))
+            later["options"]["work_dir"] = str(self.folder(job))
+            self._enqueue({**later, "mode": "run", "redo": "mix"})
 
     # ---- shutdown ------------------------------------------------------------------------------
 

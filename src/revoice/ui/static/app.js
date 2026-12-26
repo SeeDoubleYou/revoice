@@ -2,6 +2,7 @@
 // decides which one shows, so Back, reload and closing the window all work while a dub runs.
 import { act, api, bytes, clock, confirmBox, fill, get, h, playSound, post, q, span, stopSound, toast }
   from './lib.js';
+import { costs, dollars, helpScreen } from './help.js';
 import { player } from './player.js';
 
 const view = document.getElementById('view');
@@ -23,6 +24,15 @@ function poll(fn, every) {
   tick();
   return () => { stopped = true; clearTimeout(timer); };
 }
+
+/** A tick box with an explanation; the choice is remembered on this computer. */
+function tick(key, title, about, standard = false) {
+  const box = h('input', { type: 'checkbox', id: key, onchange: () => remember(key, box.checked ? '1' : '0') });
+  box.checked = (recall(key) ?? (standard ? '1' : '0')) === '1';
+  return { box, el: h('label.check', box, h('span', h('b', title), h('span.muted.small', about))) };
+}
+const checkFirst = () => tick('check-first', 'Let me read the lines before they are recorded',
+  'The dub stops after translating. Correcting lines then costs nothing.');
 
 async function loadSystem(to) {
   system = await get(`system?to=${q(to)}`);
@@ -56,13 +66,16 @@ function startScreen() {
   under.style.textAlign = 'center';
   under.style.marginTop = '-12px';
 
+  const price = h('p.muted.small', { id: 'price' });
+  price.style.textAlign = 'center';
+
   const from = h('select', { id: 'from' });
   const loudness = h('select', { id: 'loudness' },
     [['match', 'Same as the original'], ['home', 'Louder, for laptops and TVs'],
       ['web', 'Loud, for web clips'], ['ebu', 'European broadcast (EBU R128)'],
       ['atsc', 'US broadcast (ATSC A/85)']].map(([v, t]) => h('option', { value: v }, t)));
   const output = h('input', { type: 'text', id: 'output', spellcheck: false });
-  const paidMinutes = h('input', { type: 'number', id: 'paid', min: 1, step: 1, value: recall('paid-minutes') || 20, onchange: () => remember('paid-minutes', paidMinutes.value) });
+  const paidMinutes = h('input', { type: 'number', id: 'paid', min: 1, step: 1, value: recall('paid-minutes') || 20, onchange: () => { remember('paid-minutes', paidMinutes.value); paint(); } });
   let subs = null;           // the picked .srt: path, name, language
   const subsName = h('span.muted.small.grow', { id: 'subs' });
   const setSubs = (found) => {
@@ -77,12 +90,24 @@ function startScreen() {
   });
   const field = (id, label, control) => h('div.stack.tight', h('label', { htmlFor: id }, label), control);
   const paidField = field('paid', 'Minutes of the film for AudioShake, at most', paidMinutes);
+  const first = checkFirst();
+  const keepOriginal = tick('keep-original', 'Keep the original sound as a second track', 'So you can switch between the two while watching.', true);
+  const pick = (id, options, standard) => {
+    const s = h('select', { id, onchange: () => remember(id, s.value) }, options.map(([v, t]) => h('option', { value: v }, t)));
+    s.value = recall(id) || standard;
+    if (!s.value) s.value = standard;
+    return s;
+  };
+  const speed = pick('speed', [['1.1', 'At most 10% faster'], ['1.2', 'At most 20% faster (usual)'], ['1.3', 'At most 30% faster']], '1.2');
+  const echo = pick('echo', [['match', 'Like the original scene (usual)'], ['less', 'Less than the original'], ['none', 'None']], 'match');
+  const device = pick('use-device', [['auto', 'Graphics card, if there is one'], ['cpu', 'Processor only (very slow)']], 'auto');
   const advanced = h('details', h('summary', 'Advanced options (all optional)'), h('div.grid',
     field('from', 'Original language', from),
     field('loudness', 'Loudness', loudness),
     h('div.stack.tight', h('label', 'Extra subtitles as a translation hint'), h('div.row',
       h('button', { onclick: chooseSubs }, 'Choose .srt file'), subsName)),
-    paidField, field('output', 'Save the new file as', output)));
+    paidField, field('speed', 'Speaking faster to fit the time', speed),
+    field('echo', 'Echo on the new voices', echo), field('use-device', 'Work with', device), field('output', 'Save the new file as', output)), keepOriginal.el);
 
   // Only a part of the film: checked by the server, which knows how long the film is.
   const time = (id, placeholder) => h('input', {
@@ -189,6 +214,9 @@ function startScreen() {
     const rates = system.paces.filter((p) => system.services.every((s) => p.engines[s.stage] === chosen[s.stage]?.name))
       .map((p) => p.pace).sort((a, b) => a - b);
     const takes = file && rates.length ? `About ${span(file.dubbed * rates[rates.length >> 1])} · ` : '';
+    const paid = file ? costs(Object.fromEntries(Object.entries(chosen).map(([k, v]) => [k, v?.name])),
+      file.dubbed, Number(paidMinutes.value) || 20) : [];
+    price.textContent = paid.length ? `Costs: ${paid.map(([who, n]) => `${who} ${n === null ? 'credits' : dollars(n)}`).join(', ')}. An estimate.` : '';
     under.textContent = copying ? 'You can dub once the film is copied'
       : !file ? 'Choose a video first'
         : needs.length ? 'Not ready yet: see the note above the button'
@@ -230,11 +258,12 @@ function startScreen() {
     const options = {
       ...Object.fromEntries(system.services.filter(picked).map((s) => [s.stage, picked(s).name])),
       source_lang: from.value, loudness: loudness.value, output: output.value.trim(),
-      audioshake_minutes: Number(paidMinutes.value) || 20,
+      audioshake_minutes: Number(paidMinutes.value) || 20, max_speedup: Number(speed.value), echo: echo.value,
+      device: device.value, keep_original_audio: keepOriginal.box.checked,
       subs: subs ? [subs.path] : [], start: startAt.value.trim(), length: length.value.trim(),
     };
     try {
-      const { id } = await post('jobs', { path: file.path, to, options, fresh });
+      const { id } = await post('jobs', { path: file.path, to, options, fresh, check: first.box.checked });
       go(`/dub/${id}`);
     } catch (e) {
       if (e.status !== 409 || !e.data.id) throw e;
@@ -307,7 +336,7 @@ function startScreen() {
     h('div', h('h1', 'Dub a video'), h('p.muted', 'Pick a file and a language. ReVoice keeps every '
       + 'actor’s own voice and writes a new file next to the original.')),
     fileBox, partBox, h('div.stack.tight', h('label', { htmlFor: 'lang' }, 'Dub into'), langSelect),
-    servicesBox, setupBox, button, under, advanced);
+    servicesBox, setupBox, first.el, price, button, under, advanced);
   button.disabled = true;
   refresh();
   return {
@@ -492,20 +521,54 @@ function busyPart(job) {
 
 function stoppedPart(job, restart) {
   const failed = job.status === 'failed';
-  const again = h('button.primary', {
+  const refused = job.refused.length;
+  const read = (cls, text) => h(`a.button${cls}`, { href: `#/dub/${job.id}/review` }, text);
+  const again = h(job.check || refused ? 'button' : 'button.primary', {
     onclick: act(async () => { await post(`jobs/${job.id}/resume`); restart(); }),
-  }, failed ? 'Try again' : 'Continue');
+  }, failed ? 'Try again' : job.check ? 'Record the voices' : 'Continue');
   return {
     el: h('div.stack.narrow',
       h('div', h('div.muted.small', `${job.name} → ${job.target_name}`),
-        h('h1', failed ? 'This dub ran into a problem'
+        h('h1', job.check ? 'The lines are ready to read' : refused ? `${job.error.split(' ')[0]} refuses some lines` : failed ? 'This dub ran into a problem'
           : job.credits ? `Paused: ${job.credits.service} has no credits left` : 'Paused')),
-      failed ? h('p.panel.bad', job.error) : job.credits ? h('p', job.error) : h('p.muted', 'Everything so far is saved. Continue whenever you like.'),
-      failed && !job.needs_setup ? h('p.muted.small', 'Finished steps are kept, so trying again continues from here.') : null,
+      job.outside ? h('p.notes.small', 'This dub was last worked on outside the app. If an agent such as Claude is doing it, '
+        + 'ask the agent to go on instead of continuing here: it may still be correcting lines.') : null,
+      job.check ? h('p', 'Check who says what, songs that should stay as they are, and lines that are cut off. '
+        + 'Nothing is recorded yet, so changes cost nothing.') : null,
+      failed ? h('p.panel.bad', job.error) : job.credits ? h('p', job.error) : job.check ? null : h('p.muted', 'Everything so far is saved. Continue whenever you like.'),
+      refused ? h('p.muted.small', 'Give the harshest lines milder words, then try again. The same words are never sent twice.')
+        : failed && !job.needs_setup ? h('p.muted.small', 'Finished steps are kept, so trying again continues from here.') : null,
       h('div.row', job.needs_setup ? h('a.button.primary', { href: '#/settings' }, 'Open settings') : null,
         job.credits?.url ? h('a.button', { href: job.credits.url, target: '_blank', rel: 'noopener' }, 'Add credits') : null,
-        again, h('button.plain', { onclick: cancelDub(job) }, 'Cancel this dub'))),
+        job.check ? read('.primary', 'Read the lines') : refused ? read('.primary', 'Change these lines') : null,
+        again, job.lines_ready && !job.check && !refused ? read('', 'Read and change lines') : null,
+        h('button.plain', { onclick: cancelDub(job) }, 'Cancel this dub')), againPart(job, restart)),
   };
+}
+
+/** Do a step again, with what that costs and what is lost. */
+function againPart(job, restart) {
+  const steps = [
+    ['mix', 'Put the film together', 'Free. For another amount of echo, or when the new file is lost.'],
+    ['voice', 'Record the voices', 'Lines whose words did not change keep their recording.'],
+    ['translate', 'Translate', 'Everything is translated again. Your corrections are lost, and a paid voice records nearly all lines again.'],
+    ['transcribe', 'Listen to the film', 'Everything from here on is made again, and paid again. Your corrections are lost.'],
+    ['separate', 'Split voices from music', 'Everything from here on is made again, and paid again. Your corrections are lost.'],
+  ].filter(([k]) => job.status === 'done' || k !== 'mix');
+  const about = h('p.muted.small');
+  const which = h('select', { 'aria-label': 'Step', onchange: () => show() }, steps.map(([k, t]) => h('option', { value: k }, t)));
+  const echo = h('select', { 'aria-label': 'Echo on the new voices' }, [['match', 'Echo like the original scene'], ['less', 'Less echo than the original'], ['none', 'No echo']].map(([v, t]) => h('option', { value: v }, t)));
+  echo.value = job.echo || 'match';
+  const show = () => { about.textContent = steps.find(([k]) => k === which.value)[2]; };
+  show();
+  const run = act(async () => {
+    const [step, title, text] = steps.find(([k]) => k === which.value);
+    if (!await confirmBox(`${title} again?`, text, 'Do it again', 'Leave it')) return;
+    await post(`jobs/${job.id}/redo`, { step, echo: echo.value, check: recall('check-first') === '1' });
+    restart();
+  });
+  return h('details', h('summary', 'Do a step again'), h('div.stack.mid', h('div.row', h('div.grow', which), h('div.grow', echo),
+    h('button', { onclick: run }, 'Do it again')), about));
 }
 
 function donePart(job, restart) {
@@ -553,13 +616,14 @@ function donePart(job, restart) {
     }
     if (n.start === undefined) return null;
     const length = h('input', { type: 'text', placeholder: 'to the end', 'aria-label': 'How much of the film', size: 10 });
+    const first = checkFirst();
     const run = act(async () => {
-      const { id } = await post(`jobs/${job.id}/continue`, { length: length.value.trim() });
+      const { id } = await post(`jobs/${job.id}/continue`, { length: length.value.trim(), check: first.box.checked });
       go(`#/dub/${id}`);
     });
     return h('div.panel.stack.mid', h('h2', 'Dub the next part'),
       h('p.muted.small', `Carries on at ${n.at}, between two lines, with the same voices and services. ${span(n.left)} of the film left. `
-        + 'What is done stays as it is, and the new file holds all parts so far.'),
+        + 'What is done stays as it is, and the new file holds all parts so far.'), first.el,
       h('div.row', h('label.row', 'Length', length), h('button.primary', { onclick: run }, 'Dub the next part')));
   }
 
@@ -588,14 +652,15 @@ function donePart(job, restart) {
           h('p.muted.small', 'Click a name to change it. You can give a line another voice in Review.'))),
       nextPart(),
       job.warnings.length ? h('details', h('summary', `Notes from this dub (${job.warnings.length})`),
-        h('ul.notes', job.warnings.map((w) => h('li', w)))) : null),
+        h('ul.notes', job.warnings.map((w) => h('li', w)))) : null,
+      againPart(job, restart)),
     destroy: () => film?.destroy(),
   };
 }
 
 // ---- Review ------------------------------------------------------------------------------------
 
-const FLAGS = { rushed: 'spoken fast', overrun: 'runs long', untranslated: 'not translated' };
+const FLAGS = { rushed: 'spoken fast', overrun: 'runs long', untranslated: 'not translated', unclear: 'maybe unclear' };
 const flagOf = (l) => (l.flags[0] ? FLAGS[l.flags[0].split(':')[0]] || l.flags[0] : null);
 const wordCount = (t) => (t.match(/[\p{L}\p{N}_]+/gu) || []).length;
 
@@ -604,6 +669,7 @@ function reviewScreen(id) {
   let data;
   let filter = 'flagged';
   let selected = null;
+  let before = false;           // nothing is recorded yet: changes are only stored
   let typed = false;            // the editor holds text that is not recorded yet
   const el = h('div');
   const list = h('div.panel.lines');
@@ -612,15 +678,25 @@ function reviewScreen(id) {
   const updateButton = h('button.primary', {
     onclick: act(async () => { await post(`jobs/${id}/update`); go(`/dub/${id}`); }),
   }, 'Update file');
+  const recordAll = h('button.primary', {
+    onclick: act(async () => {
+      if (typed && !await confirmBox('Record the voices?', 'What you typed in the open line is not saved yet.', 'Record', 'Keep typing')) return;
+      await post(`jobs/${id}/resume`);
+      go(`/dub/${id}`);
+    }),
+  }, 'Record the voices');
+  const people = h('details', h('summary', 'Who is who'));
 
   const shown = {
+    refused: (l) => job.refused.includes(l.id),
     flagged: (l) => l.flags.length > 0, all: () => true, edited: (l) => l.edited,
   };
   const kept = (l) => l.kind !== 'speech' || !l.translation;
 
   function paintList() {
     const count = (f) => data.lines.filter(shown[f]).length;
-    fill(filters, [['flagged', 'Worth a listen'], ['all', 'All'], ['edited', 'Edited']].map(([f, t]) =>
+    fill(filters, [job.refused.length ? ['refused', 'Refused'] : null, before ? null : ['flagged', 'Worth a listen'],
+      ['all', 'All'], ['edited', 'Edited']].filter(Boolean).map(([f, t]) =>
       h('button', {
         'aria-pressed': f === filter,
         onclick: () => { filter = f; paintList(); },
@@ -638,8 +714,35 @@ function reviewScreen(id) {
     return h('button', {
       'aria-current': l.id === selected ? 'true' : null, 'data-line': l.id, onclick: () => select(l.id),
     }, h('span.mono.muted', clock(l.start)), h('b.small', data.speakers[l.speaker] || l.speaker),
-    h('span.muted', l.text), h('span', kept(l) ? h('i.muted', l.kind === 'song' ? 'song, kept original' : 'kept original') : l.translation),
-    h(`span.tag${flag ? '.warn' : l.edited || !kept(l) ? '.good' : '.muted'}`, flag || (l.edited ? 'edited' : kept(l) ? '' : 'fits')));
+    h('span.muted', l.text), h('span', kept(l) ? h('i.muted', l.kind === 'song' ? 'original sound stays' : 'kept original') : l.translation),
+    h(`span.tag${flag ? '.warn' : l.edited || !kept(l) ? '.good' : '.muted'}`, flag || (l.edited ? 'edited' : kept(l) || before ? '' : 'fits')));
+  }
+
+  /** Names, and the kind of voice, which decides who plays them until the voices are recorded. */
+  function paintPeople() {
+    const open = people.open;
+    const save = (v, change) => async () => {
+      try {
+        await post(`jobs/${id}/correct`, { speakers: [{ id: v.id, ...change() }] });
+        data = await get(`jobs/${id}/lines`);
+        paintList();
+        if (!typed) paintEditor();
+      } catch (e) { toast(e.message); }
+    };
+    fill(people, h('summary', `Who is who (${data.voices.length})`), h('div.stack.mid',
+      h('p.muted.small', before ? 'The kind of voice decides who plays a character, so set it before the voices are recorded.'
+        : 'The kind of voice no longer has an effect: the voices are chosen.'),
+      h('div.people', data.voices.map((v) => {
+        const name = h('input', { type: 'text', value: v.name, maxLength: 60, 'aria-label': `Name of ${v.name}` });
+        name.onchange = save(v, () => ({ name: name.value.trim() || v.name }));
+        const kind = h('select', { 'aria-label': `Kind of voice of ${v.name}`, disabled: !before },
+          [v.kind ? null : ['', 'Not known'], ['man', 'Man'], ['woman', 'Woman'], ['boy', 'Boy'], ['girl', 'Girl']]
+            .filter(Boolean).map(([k, t]) => h('option', { value: k }, t)));
+        kind.value = v.kind;
+        kind.onchange = save(v, () => ({ kind: kind.value }));
+        return [name, kind, h('span.muted.small', `${v.lines} ${v.lines === 1 ? 'line' : 'lines'}`)];
+      }).flat())));
+    people.open = open;
   }
 
   async function select(lineId) {
@@ -656,7 +759,7 @@ function reviewScreen(id) {
     typed = false;
     const l = data.lines.find((x) => x.id === selected);
     if (!l) {
-      fill(editor, h('p.muted', 'Pick a line to hear it, change the words or record it again.'));
+      fill(editor, h('p.muted', before ? 'Pick a line to change its words or who says it.' : 'Pick a line to hear it, change the words or record it again.'));
       return;
     }
     const text = h('textarea', { id: 'line-text', rows: 3, value: l.translation, oninput: () => { typed = true; fit(); } });
@@ -669,9 +772,19 @@ function reviewScreen(id) {
       fits.className = `small ${cls}`;
       fits.textContent = `About ${seconds(text.value).toFixed(1)} s of ${l.budget.toFixed(1)} s: ${words}`;
     }
-    const voice = h('select', { id: 'line-voice', onchange: () => { typed = true; } },
-      Object.entries(data.speakers).map(([k, n]) => h('option', { value: k }, n)));
+    const someone = h('input', { type: 'text', id: 'line-someone', maxLength: 60, placeholder: 'Name of the character', 'aria-label': 'Name of the new character' });
+    someone.hidden = true;
+    const voice = h('select', {
+      id: 'line-voice',
+      onchange: () => { typed = true; someone.hidden = voice.value !== '+'; if (!someone.hidden) someone.focus(); },
+    }, Object.entries(data.speakers).map(([k, n]) => h('option', { value: k }, n)), h('option', { value: '+' }, 'Someone else …'));
     voice.value = l.speaker;
+    const who = () => {
+      if (voice.value !== '+') return { speaker: voice.value };
+      if (!someone.value.trim()) throw new Error('Type the name of the character.');
+      return { new_speaker: someone.value.trim() };
+    };
+    const delivery = h('input', { type: 'text', id: 'line-delivery', value: l.delivery, maxLength: 200, placeholder: 'e.g. whispering, scared', oninput: () => { typed = true; } });
     const emotion = h('select', { id: 'line-emotion', onchange: () => { typed = true; } },
       [['original', 'As original'], ['calmer', 'Calmer'], ['stronger', 'Stronger']]
         .map(([v, t]) => h('option', { value: v }, t)));
@@ -683,19 +796,36 @@ function reviewScreen(id) {
       disabled: !l.take, onclick: () => playSound(`/api/jobs/${id}/lines/${q(l.id)}/dub.wav?v=${l.take}`, dub),
     }, '▶ Dub');
     original.style.flex = dub.style.flex = '1';
-    const status = h('p.muted.small', { role: 'status' }, 'Only this line is recorded again. Press Update file when you have finished.');
+    const status = h('p.muted.small', { role: 'status' }, before ? 'Nothing is recorded yet, so changes are free.' : 'Only this line is recorded again. Press Update file when you have finished.');
+    const correct = async (change) => {
+      const mine = l.id;
+      await post(`jobs/${id}/correct`, { lines: [{ id: mine, ...change }] });
+      await reload();
+      paintPeople();
+      if (selected === mine) paintEditor();
+    };
+    const save = h('button.primary', {
+      onclick: act(async () => {
+        const w = who();
+        await correct({ text: text.value, speaker: w.new_speaker || w.speaker, emotion: emotion.value, delivery: delivery.value.trim(), kind: 'speech' });
+        toast('Saved.');
+      }),
+    }, 'Save this line');
+    const keep = h('button', { onclick: act(() => correct({ kind: 'song' })) }, 'Keep the original sound here');
     const record = h('button.primary', {
       onclick: act(async () => {
         const mine = l.id;
+        const w = who();
         status.textContent = 'Recording … the first line takes longest, while the voice engine starts.';
         try {
           await post(`jobs/${id}/lines/${q(mine)}/record`,
-            { text: text.value, speaker: voice.value, emotion: emotion.value });
+            { text: text.value, ...w, emotion: emotion.value, delivery: delivery.value });
         } catch (e) {
           status.textContent = 'This line was not changed.';
           throw e;
         }
         await reload();
+        paintPeople();
         if (selected !== mine) return;
         paintEditor();
         editor.querySelector('[data-dub]').click();
@@ -706,7 +836,7 @@ function reviewScreen(id) {
     fill(editor,
       h('div.small.muted', `${clock(l.start)} · ${data.speakers[l.speaker] || l.speaker}`),
       reasons.length ? h('div.small.warn', reasons.join('; ')) : null,
-      h('p.muted', `“${l.text}”`), h('div.row', original, dub),
+      h('p.muted', `“${l.text}”`), h('div.row', original, before ? null : dub),
       h('div.stack.tight', h('label', { htmlFor: 'line-text' }, `${job.target_name} line`), text, fits),
       l.candidates.length ? h('div.stack.tight', h('div.small.muted', 'Other wordings'),
         l.candidates.map((c) => {
@@ -715,8 +845,10 @@ function reviewScreen(id) {
         })) : null,
       h('div.two', h('div', h('label.small', { htmlFor: 'line-voice' }, 'Voice'), voice),
         h('div', h('label.small', { htmlFor: 'line-emotion' }, 'Emotion'), emotion)),
-      record,
-      l.flags.length ? h('button', {
+      someone,
+      h('div', h('label.small', { htmlFor: 'line-delivery' }, 'How it is played, in English (only for ElevenLabs)'), delivery),
+      before ? save : record, kept(l) ? null : keep,
+      l.flags.length && !before ? h('button', {
         onclick: act(async () => {
           const at = data.lines.filter(shown.flagged).findIndex((x) => x.id === l.id);
           await post(`jobs/${id}/lines/${q(l.id)}/approve`);
@@ -739,17 +871,19 @@ function reviewScreen(id) {
   (async () => {
     try {
       job = await get(`jobs/${id}`);
-      if (job.status !== 'done') return go(`/dub/${id}`);
+      if (job.busy || (job.status !== 'done' && !job.lines_ready)) return go(`/dub/${id}`);
+      before = job.status !== 'done';
       data = await get(`jobs/${id}/lines`);
     } catch (e) {
       return fill(el, h('div.stack.narrow', h('h1', 'This can’t be reviewed'), h('p.muted', e.message),
         h('a', { href: '#/jobs' }, 'All dubs')));
     }
-    if (!data.lines.some(shown.flagged)) filter = 'all';
+    if (before || !data.lines.some(shown.flagged)) filter = job.refused.length ? 'refused' : 'all';
     selected = data.lines.find(shown[filter])?.id ?? null;
     fill(el, h('div.stack', h('div.row.between',
-      h('div', h('a.small.muted', { href: `#/dub/${id}` }, `← ${(job.output || job.name).split(/[\\/]/).pop()}`), h('h1', 'Review lines')),
-      h('div.row', filters, updateButton)), h('div.split', list, editor)));
+      h('div', h('a.small.muted', { href: `#/dub/${id}` }, `← ${(job.output || job.name).split(/[\\/]/).pop()}`), h('h1', before ? 'Read the lines' : 'Review lines')),
+      h('div.row', filters, before ? recordAll : updateButton)), people, h('div.split', list, editor)));
+    paintPeople();
     paintList();
     paintEditor();
   })();
@@ -763,7 +897,7 @@ function jobsScreen() {
   const words = {
     running: (j) => `Dubbing, ${Math.floor((j.overall || 0) * 100)}%`, pausing: () => 'Pausing …',
     queued: () => 'Waiting for its turn', failed: () => 'Ran into a problem',
-    paused: (j) => (j.credits ? `Paused: ${j.credits.service} has no credits left` : 'Paused'),
+    paused: (j) => (j.check ? 'The lines are ready to read' : j.credits ? `Paused: ${j.credits.service} has no credits left` : 'Paused'),
     done: () => 'Done',
   };
   const tone = { done: '.good', failed: '.bad', paused: '.muted' };
@@ -798,15 +932,17 @@ function jobsScreen() {
 function settingsScreen() {
   const voice = h('div.stack.mid');
   const keysBox = h('div.stack');
+  const models = h('div.stack.mid');
   let last = '';
   const stop = poll(async () => {
     const s = await loadSystem(recall('to') || 'nl');
-    const key = JSON.stringify([s.setup, s.voices, s.voice_offer, s.keys]);
+    const key = JSON.stringify([s.setup, s.voices, s.voice_engines, s.keys, s.settings]);
     if (key === last) return;
     const typing = keysBox.contains(document.activeElement) && document.activeElement.value;
     last = key;
     paintVoice(s);
     if (!typing) paintKeys(s);
+    if (!models.contains(document.activeElement)) paintModels(s);
   }, 2000);
 
   function paintVoice(s) {
@@ -816,10 +952,29 @@ function settingsScreen() {
         : [s.voices.length ? h('p.good', `✓ Installed: ${s.voices.join(' and ')}.`) : null,
           s.voice_offer ? [h('p.muted', s.voice_offer.for === 'dialogue'
             ? 'ElevenLabs dialogue also needs Chatterbox on this computer, to put the actors’ voices on the performance. It is free, and a download of about 6 GB.' : s.voices.length
-            ? `${s.voice_offer.title} is the better voice engine for this computer. It is free, and a download of about 8 GB.`
+            ? `${s.voice_offer.title} is the better voice engine for this computer. It is free, and a download of about 10 GB.`
             : `To make voices on this computer, ReVoice needs a free voice engine, ${s.voice_offer.title}. It is a large download of several gigabytes, and works best with an NVIDIA graphics card.`),
             s.setup.error ? h('p.bad', `Installing failed: ${s.setup.error}`) : null,
-            h('div', h('button.primary', { onclick: act(async () => { await post('setup/voice'); }) }, 'Install the voice engine'))] : null]);
+            h('div', h('button.primary', { onclick: act(async () => { await post('setup/voice'); }) }, 'Install the voice engine'))] : null,
+        s.voice_engines.some((e) => !e.ready && e.name !== s.voice_offer?.name) ? h('details', h('summary', 'Other voice engines'),
+          h('div.stack.mid', s.voice_engines.filter((e) => !e.ready && e.name !== s.voice_offer?.name).map((e) => h('div.row',
+            h('div.grow', h('b', e.title), h('div.muted.small', e.name === 'chatterbox' ? 'About 6 GB. Needed for ElevenLabs dialogue, and for a smaller graphics card.'
+              : 'About 10 GB. The better free voice, for a graphics card with 6 GB.')),
+            h('button', { onclick: act(async () => { await post('setup/voice', { name: e.name }); }) }, 'Install'))))) : null]);
+  }
+  function paintModels(s) {
+    fill(models, h('p.muted.small', 'Leave these empty for the usual ones. They count for every dub that starts or continues from now on; for Ollama, restart ReVoice.'),
+      s.settings.map((x) => {
+        const input = h('input', { type: 'text', id: x.name, value: x.value, placeholder: 'the usual one', spellcheck: false, autocomplete: 'off', disabled: x.source === 'environment' });
+        const save = act(async () => {
+          await post('keys', { name: x.name, value: input.value });
+          last = '';
+          toast('Saved.');
+        });
+        return h('div.stack.tight', h('label', { htmlFor: x.name }, x.label), h('div.row', h('div.grow', input),
+          h('button', { onclick: save, disabled: x.source === 'environment' }, 'Save')),
+        x.source === 'environment' ? h('div.muted.small', `Set outside ReVoice, as ${x.name}.`) : null);
+      }));
   }
   const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
   const where = {
@@ -827,8 +982,8 @@ function settingsScreen() {
     HF_TOKEN: [['Free. Gives every character their own voice. First ',
       link('https://huggingface.co/pyannote/speaker-diarization-community-1', 'accept the terms of pyannote community-1'),
       ', then make a token of the type Read. '], 'https://huggingface.co/settings/tokens'],
-    ELEVENLABS_API_KEY: ['Paid. Makes voices, and listens to the film. Voices you dub with it are sent to them. ', 'https://elevenlabs.io/app/settings/api-keys'],
-    AUDIOSHAKE_API_KEY: ['Paid. Cleaner split of voices, music and effects. ', 'https://www.audioshake.ai', 'Go to AudioShake'],
+    ELEVENLABS_API_KEY: ['Paid. Makes voices, and listens to the film. Only "ElevenLabs clones" sends them the actors’ voices. ', 'https://elevenlabs.io/app/settings/api-keys'],
+    AUDIOSHAKE_API_KEY: ['Paid. Cleaner split of voices, music and effects. ', 'https://dashboard.audioshake.ai', 'Go to AudioShake'],
   };
   function paintKeys(s) {
     fill(keysBox, h('div', h('h2', 'Services'), h('p.muted.small', 'Keys are stored on this computer only, readable by you alone.')),
@@ -854,7 +1009,8 @@ function settingsScreen() {
       }));
   }
   return {
-    el: h('div.stack.narrow', h('h1', 'Settings'), h('div.panel', voice), h('div.panel', keysBox)),
+    el: h('div.stack.narrow', h('h1', 'Settings'), h('div.panel', voice), h('div.panel', keysBox),
+      h('details.panel', h('summary', 'Other models (for who knows what they want)'), models)),
     destroy: stop,
   };
 }
@@ -866,7 +1022,7 @@ function route() {
   const m = path.match(/^\/dub\/([A-Za-z0-9-]+)(\/review)?$/);
   current?.destroy?.();
   current = m ? (m[2] ? reviewScreen(m[1]) : dubScreen(m[1]))
-    : path === '/jobs' ? jobsScreen() : path === '/settings' ? settingsScreen() : startScreen();
+    : path === '/jobs' ? jobsScreen() : path === '/settings' ? settingsScreen() : path === '/help' ? helpScreen() : startScreen();
   fill(view, current.el);
   scrollTo(0, 0);
   for (const a of document.querySelectorAll('nav a')) {

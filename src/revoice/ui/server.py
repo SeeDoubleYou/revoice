@@ -139,10 +139,12 @@ class App:
             ffmpeg = False
         return {"version": __version__, "ffmpeg": ffmpeg, "device": self.device,
                 "services": self.services(lang), "paces": self.jobs.paces(),
-                "keys": keys.status(), "setup": self.setup,
+                "keys": keys.status(), "settings": keys.settings(), "setup": self.setup,
                 "voices": [e.title for e in (engines.VoxCPMVoice, engines.ChatterboxVoice)
                            if e.check() is None],
                 "voice_offer": self.voice_offer(),
+                "voice_engines": [{"name": e.name, "title": e.title, "ready": e.check() is None}
+                                  for e in (engines.ChatterboxVoice, engines.VoxCPMVoice)],
                 "languages": [{"code": x.code, "name": x.name, "native": x.native,
                                "ready": x.ready} for x in LANGUAGES.values()],
                 "loudness": list(LOUDNESS_PRESETS)}
@@ -158,16 +160,18 @@ class App:
             return {"name": "chatterbox", "title": "Chatterbox", "for": "dialogue"}
         return None
 
-    def install_voice(self) -> None:
+    def install_voice(self, name: str = "") -> None:
+        name = name or (self.voice_offer() or {"name": best_local_voice()})["name"]
+        if name not in ("voxcpm", "chatterbox"):
+            raise UserError("Unknown voice engine.")
         with self._setup_lock:
             if self.setup["running"]:
                 return
             self.setup = {"running": True, "log": "Starting", "error": None}
-        threading.Thread(target=self._install, daemon=True).start()
+        threading.Thread(target=self._install, args=(name,), daemon=True).start()
 
-    def _install(self) -> None:
-        proc = subprocess.Popen([sys.executable, "-m", "revoice", "setup",
-                                 (self.voice_offer() or {"name": best_local_voice()})["name"]],
+    def _install(self, name: str) -> None:
+        proc = subprocess.Popen([sys.executable, "-m", "revoice", "setup", name],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 encoding="utf-8", errors="replace")
         last = ""
@@ -424,8 +428,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"keys": keys.status()})
 
     def setup_voice(self) -> None:
-        self._body()
-        self.app.install_voice()
+        self.app.install_voice(str(self._body().get("name") or ""))
         self._json({"ok": True})
 
     # ---- dubs ----------------------------------------------------------------------------------
@@ -439,7 +442,8 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(options, dict):
             raise UserError("Expected options as an object.")
         self._json({"id": self.app.jobs.start(str(b.get("path", "")), str(b.get("to", "nl")),
-                                              options, bool(b.get("fresh")))})
+                                              options, bool(b.get("fresh")),
+                                              bool(b.get("check")))})
 
     def job(self, job: str) -> None:
         self._json(self.app.jobs.detail(job))
@@ -459,7 +463,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def job_continue(self, job: str) -> None:
         b = self._body()
-        self._json({"id": self.app.jobs.carry_on(job, str(b.get("length") or ""))})
+        self._json({"id": self.app.jobs.carry_on(job, str(b.get("length") or ""),
+                                                 bool(b.get("check")))})
+
+    def job_redo(self, job: str) -> None:
+        b = self._body()
+        self.app.jobs.redo(job, str(b.get("step")), bool(b.get("check")), str(b.get("echo") or ""))
+        self._json({"ok": True})
+
+    def job_correct(self, job: str) -> None:
+        b = self._body()
+        lines, speakers = b.get("lines") or [], b.get("speakers") or []
+        if not all(isinstance(x, list) and all(isinstance(y, dict) for y in x)
+                   for x in (lines, speakers)):
+            raise UserError("Expected lists of lines and speakers.")
+        self.app.jobs.correct(job, lines, speakers)
+        self._json({"ok": True})
 
     def _output(self, job: str) -> Path:
         out = Path(self.app.jobs.state(job).get("output") or "missing")
@@ -481,7 +500,9 @@ class Handler(BaseHTTPRequestHandler):
     def line_record(self, job: str, line: str) -> None:
         b = self._body()
         self.app.jobs.record(job, line, str(b.get("text", "")), str(b.get("speaker", "")),
-                             str(b.get("emotion", "original")))
+                             str(b.get("emotion", "original")),
+                             str(b["delivery"]) if "delivery" in b else None,
+                             str(b.get("new_speaker") or ""))
         self._json({"ok": True})
 
     def line_approve(self, job: str, line: str) -> None:
@@ -529,6 +550,8 @@ ROUTES = [
     ("DELETE", _JOB, Handler.job_delete),
     ("POST", _JOB + r"/(pause|resume|update|reveal)", Handler.job_action),
     ("POST", _JOB + r"/continue", Handler.job_continue),
+    ("POST", _JOB + r"/redo", Handler.job_redo),
+    ("POST", _JOB + r"/correct", Handler.job_correct),
     ("GET", _JOB + r"/download", Handler.download),
     ("GET", _JOB + r"/lines", Handler.lines),
     ("POST", _JOB + r"/voices", Handler.voice),

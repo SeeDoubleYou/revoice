@@ -31,7 +31,7 @@ def _interrupt_main() -> None:
         os.kill(os.getpid(), signal.SIGINT)
 
 
-def _run(job: Job, send, redo: str | None) -> None:
+def _run(job: Job, send, redo: str | None, until: str) -> None:
     if redo:
         job.reset_from(redo)
 
@@ -42,7 +42,10 @@ def _run(job: Job, send, redo: str | None) -> None:
         _interrupt_main()
 
     threading.Thread(target=listen, daemon=True).start()
-    result = job.run()
+    result = job.run(until)
+    if result.output is None:       # stopped where the person wants to read the lines
+        send({"kind": "check"})
+        return
     send({"kind": "result", "output": str(result.output), "lines": result.lines,
           "dubbed": result.dubbed, "flagged": result.flagged})
 
@@ -54,8 +57,8 @@ def _review(job: Job, send) -> None:
             if req.get("cmd") != "render":
                 break
             try:
-                utt, wps = job.rerender_line(req["id"])
-                send({"kind": "rendered", "line": asdict(utt), "wps": wps})
+                utt, spk = job.rerender_line(req["id"])
+                send({"kind": "rendered", "line": asdict(utt), "speaker": asdict(spk)})
             except Exception as e:
                 traceback.print_exc()
                 send({"kind": "render_error", "id": req["id"], "message": str(e)})
@@ -87,12 +90,15 @@ def main() -> int:
         if spec["mode"] == "review":
             _review(job, send)
         else:
-            _run(job, send, spec.get("redo"))
+            _run(job, send, spec.get("redo"), spec.get("until") or "mix")
     except KeyboardInterrupt:
         send({"kind": "paused"})
     except engines.OutOfCredits as e:
         send({"kind": "paused", "message": str(e),
               "credits": {"service": e.service, "url": e.url}})
+    except engines.Refused as e:
+        send({"kind": "failed", "message": str(e), "refused": e.lines})
+        code = 1
     except engines.EngineUnavailable as e:
         send({"kind": "failed", "message": str(e), "setup": True})
         code = 1
