@@ -178,5 +178,6 @@ What was used for *Home Alone* (1:42:54, English to Dutch, December 2026):
   table above.
 - `docs/` is the project page: one HTML file, no build step. It lists every tool and switch too, so change it along
   with the README. Its example section shows only when `docs/example.mp4` exists.
-- Never commit keys, films, subtitles or recordings.
+- Never commit keys, films, subtitles or recordings. The one exception is `docs/example.mp4`, a scene from *Tears of
+  Steel* (CC BY 3.0). Keep its credit on the page.
 - Restart the app after a change (Ctrl+C, `revoice ui`). Not while a dub runs.

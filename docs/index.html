@@ -116,6 +116,7 @@ video{width:100%;height:100%;display:block}
 .lines li{padding:9px 14px;border-radius:14px;line-height:1.35;font-size:16px;transition:background .2s}
 .lines b{display:block;font-size:14px;color:#b9aea3}
 .lines span{display:block}.lines .o{color:var(--from)}.lines .d{color:var(--to)}
+.credit{grid-column:1/-1;font-size:14px;color:#b9aea3}
 .lines .now{background:#3a312a}.lines .now b{color:#fff}
 
 /* ways */
@@ -282,7 +283,7 @@ footer p{margin-top:12px;max-width:40em}
 <!-- Shown only when example.mp4 is next to this page. -->
 <section class="clip" id="listen" hidden>
   <div class="wrap">
-    <header><h2>Hear it before and after</h2><p>Sixteen seconds and four voices from <i>Home Alone</i> (1990), first in English, then dubbed into Dutch by ReVoice. Switch whenever you like.</p></header>
+    <header><h2>Hear it before and after</h2><p>Two people, one bridge in Amsterdam, and the end of a love story: a scene from the open film <i>Tears of Steel</i>, first in English, then dubbed into Dutch by ReVoice. Switch whenever you like.</p></header>
     <div>
       <div class="player" id="player">
         <video id="video" poster="poster.jpg" playsinline></video>
@@ -294,11 +295,13 @@ footer p{margin-top:12px;max-width:40em}
       </div>
     </div>
     <ul class="lines" id="lines">
-      <li><b>Peter</b><span class="o">You probably got the kind of traveler’s checks that don’t work in France or Canada.</span><span class="d" lang="nl">Jij hebt vast van die reischeques die in Frankrijk en Canada niet werken.</span></li>
-      <li><b>Kevin</b><span class="o">Did anyone order me a plain cheese?</span><span class="d" lang="nl">Heeft iemand een gewone kaaspizza voor me besteld?</span></li>
-      <li><b>Buzz</b><span class="o">Oh, yeah, we did. But if you want any, somebody’s gonna have to barf it all up, ’cause it’s gone.</span><span class="d" lang="nl">O ja, hebben we. Maar als je wat wilt, moet iemand het weer uitkotsen, want hij is op.</span></li>
-      <li><b>Kate</b><span class="o">Fuller, go easy on the Pepsi.</span><span class="d" lang="nl">Fuller, doe rustig aan met die Pepsi.</span></li>
+      <li><b>Celia</b><span class="o">You’re a jerk, Thom.</span><span class="d" lang="nl">Je bent een eikel, Thom.</span></li>
+      <li><b>Thom</b><span class="o">Look, Celia, we have to follow our passions. You have your robotics, and I just wanna be awesome in space.</span><span class="d" lang="nl">Kijk, Celia, we moeten onze passie volgen. Jij hebt je robots, en ik wil gewoon de held zijn in de ruimte.</span></li>
+      <li><b>Celia</b><span class="o">Why don’t you just admit that you’re freaked out by my robot hand?</span><span class="d" lang="nl">Geef nou gewoon toe dat je mijn robothand eng vindt.</span></li>
+      <li><b>Thom</b><span class="o">I, I’m not freaked out by, it’s… All right, fine. I’m freaked out. I’m having nightmares that I’m being chased by these giant robotic claws of death.</span><span class="d" lang="nl">Ik, ik vind ’m niet eng, het is… Oké. Ik vind ’m doodeng! Ik droom dat ik word achtervolgd door gigantische robotklauwen des doods.</span></li>
+      <li><b>Celia</b><span class="o">Oh, whatever, Thom. We’re done.</span><span class="d" lang="nl">Ach, zal wel, Thom. Het is uit.</span></li>
     </ul>
+    <p class="credit">Scene from <a href="https://mango.blender.org">Tears of Steel</a>, (CC) Blender Foundation | mango.blender.org, licensed under <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>. Shortened, with a Dutch dub added by ReVoice. The makers of the film have nothing to do with ReVoice.</p>
   </div>
 </section>
 
@@ -457,7 +460,7 @@ revoice Movie.mkv --to nl --continue
   place();
 
   // Example: one file with the original first and the dub after it, so switching is only a jump in time.
-  const HALF = 16, STARTS = [0, 3.65, 6.55, 12.85];
+  const HALF = 23, STARTS = [0, 1.7, 7.9, 11.9, 20.15];
   const video = $('video'), sides = [$('before'), $('after')], lines = [...$('lines').children];
   const update = () => {
     const t = video.currentTime, side = t >= HALF ? 1 : 0, at = t - side * HALF;
