@@ -247,9 +247,13 @@ class _T:
     def cpu(self): return self
     def numpy(self): return self.a
 
+class _Any:
+    def __init__(self, **kw): self.__dict__.update(kw)
+
 class ChatterboxMultilingualTTS:
     sr = 24000
-    calls = []
+    t3 = _Any(tfmr=_Any(layers=[]),
+              patched_model=_Any(alignment_stream_analyzer=_Any(completed_at=None)))
     @classmethod
     def from_pretrained(cls, device):
         return cls()
@@ -272,6 +276,11 @@ def test_chatterbox_engine_talks_to_worker(clip, tmp_path, monkeypatch):
     (fake / "torch" / "__init__.py").write_text(FAKE_TORCH)
     (fake / "chatterbox" / "__init__.py").write_text("")
     (fake / "chatterbox" / "mtl_tts.py").write_text(FAKE_CHATTERBOX)
+    inside = fake / "chatterbox" / "models" / "t3" / "inference"
+    inside.mkdir(parents=True)
+    (inside / "alignment_stream_analyzer.py").write_text(
+        "class AlignmentStreamAnalyzer:\n    def step(self, logits, next_token=None):\n"
+        "        return logits\n")
     wrapper = tmp_path / "py.sh"
     wrapper.write_text(f"#!/bin/sh\nPYTHONPATH={fake} exec {sys.executable} \"$@\"\n")
     wrapper.chmod(0o755)

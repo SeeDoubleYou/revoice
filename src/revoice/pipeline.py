@@ -289,7 +289,15 @@ class Job:
                                "audio_lang": tag_lang.code if tag_lang else None,
                                "has_video": info.has_video}
         self.progress.emit("prepare", 0.6, f"decoding audio track {stream.index}")
-        audio = media.load_audio(self.source, stream=stream.index, channels=2)
+        if self.options.is_part:
+            # From the film, not from the part: older versions of ffmpeg put the part's sound 21 ms
+            # late, and in the joined film it has to run on without a shift.
+            nth = info.of("audio").index(stream)
+            start, length = self.options.start or 0.0, self.options.length
+            audio = media.load_audio(self.input, stream=film.of("audio")[nth].index, channels=2,
+                                     start=start, end=start + length if length else None)
+        else:
+            audio = media.load_audio(self.source, stream=stream.index, channels=2)
         media.save_audio(self.dir / "audio" / "original.wav", audio)
         if subs:
             self.progress.info("prepare", "subtitles found: " + ", ".join(sorted(subs)))
