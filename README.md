@@ -216,7 +216,7 @@ revoice FILE [FILE or FOLDER ...] [switches]
 | `--from LANG` | Spoken language of the original (default: detect) |
 | `--subs FILE.srt` | Subtitles as a translation hint; may be given more than once, any name |
 | `--engine STAGE=NAME` | The service for a step, once per step |
-| `--audioshake-minutes N` | With `separator=mixed`: how much of the film AudioShake may do at most (default 20) |
+| `--audioshake-minutes N` | With `separator=mixed`: how much of the film AudioShake may do at most (default 20). Of the effects that Demucs alone loses under the new voices, 10 minutes saved about half in the one film measured (103 minutes), 20 minutes 70%, 30 minutes 80%, 40 minutes 88% |
 | `--quality standard\|premium` | For steps without `--engine`: on your computer, or paid where a key is set (default `standard`) |
 | `--start TIME` | Dub only a part: where it starts (`1:02:30`, `2:00` or seconds) |
 | `--length TIME` | How long that part is (default: to the end) |

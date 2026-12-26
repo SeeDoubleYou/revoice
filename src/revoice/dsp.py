@@ -296,7 +296,7 @@ def noisy_scenes(voices: np.ndarray, sr: int, at_most: float) -> list[tuple[floa
 
 
 NOISE_FLOOR = -45.0     # dBFS; quieter than this, nobody misses it
-NOISY = 35.0            # out of about 60, the mean over 10 seconds
+NOISY = 25.0            # out of about 60, the mean over 10 seconds; below it, little is lost
 
 
 def put_back(sound: np.ndarray, piece: np.ndarray, spans: list[tuple[int, int]],
