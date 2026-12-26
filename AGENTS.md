@@ -176,5 +176,7 @@ What was used for *Home Alone* (1:42:54, English to Dutch, December 2026):
   twice.
 - A new switch or option goes in the app too, and in the README's tables in the same change; a new way to stop goes in the
   table above.
+- `docs/` is the project page: one HTML file, no build step. It lists every tool and switch too, so change it along
+  with the README. Its example section shows only when `docs/example.mp4` exists.
 - Never commit keys, films, subtitles or recordings.
 - Restart the app after a change (Ctrl+C, `revoice ui`). Not while a dub runs.

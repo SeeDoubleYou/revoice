@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs><clipPath id="b"><path d="M16 5h32a12 12 0 0 1 12 12v19a12 12 0 0 1-12 12H33L19 60V48h-3A12 12 0 0 1 4 36V17A12 12 0 0 1 16 5Z"/></clipPath></defs>
+  <g clip-path="url(#b)"><path fill="#79c8ff" d="M0 0h32v64H0z"/><path fill="#ff8a3d" d="M32 0h32v64H32z"/></g>
+  <path fill="none" stroke="#17120e" stroke-width="5" stroke-linejoin="round" d="M16 5h32a12 12 0 0 1 12 12v19a12 12 0 0 1-12 12H33L19 60V48h-3A12 12 0 0 1 4 36V17A12 12 0 0 1 16 5Z"/>
+  <path stroke="#17120e" stroke-width="6" stroke-linecap="round" d="M19 23v7M32 16v21M45 21v11"/>
+</svg>

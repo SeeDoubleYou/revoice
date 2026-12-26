@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ReVoice: dub any video into another language</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="ReVoice dubs clips and whole films into another language, in the original voices.">
+<link rel="canonical" href="https://seedoubleyou.dev/revoice/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://seedoubleyou.dev/revoice/">
+<meta property="og:title" content="ReVoice">
+<meta property="og:description" content="Dub clips and whole films into another language, in the original voices.">
+<meta property="og:image" content="https://seedoubleyou.dev/revoice/preview.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+[hidden]{display:none!important}
+@font-face { font-family: 'Titan One'; font-style: normal; font-weight: 400; font-display: swap; src: url(fonts/titan-one-400.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'DM Mono'; font-style: normal; font-weight: 400; font-display: swap; src: url(fonts/dm-mono-400.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'DM Mono'; font-style: normal; font-weight: 500; font-display: swap; src: url(fonts/dm-mono-500.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Instrument Sans'; font-style: normal; font-weight: 400 700; font-stretch: 100%; font-display: swap; src: url(fonts/instrument-sans-400.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+:root{color-scheme:light dark;
+  --bg:light-dark(#fff,#2a221c);--ink:light-dark(#17120e,#f7f1ea);--soft:light-dark(#5b5149,#b9aea3);--line:light-dark(#17120e,#75685d);
+  --panel:light-dark(#fff,#221d19);--from:#79c8ff;--to:#ff8a3d;--dark:#17120e;--kid:#ffd21f;--cap:#ff7d8f;--sea:#3fd0c0}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:62px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Instrument Sans",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Titan One","Arial Rounded MT Bold",system-ui,sans-serif;font-weight:400;line-height:1.05;margin:0;text-wrap:balance}
+h1{font-size:clamp(33px,3.5vw,46px)}h2{font-size:clamp(30px,3.6vw,46px)}h3{font-size:24px}
+p{margin:0}a{color:inherit;text-underline-offset:3px}
+code,pre{font-family:"DM Mono",ui-monospace,Consolas,monospace;font-size:.88em}
+code{overflow-wrap:anywhere}
+.wrap{max-width:1240px;margin:auto;padding-inline:max(16px,4vw)}
+section{padding-block:clamp(48px,7vw,96px)}
+:focus-visible{outline:3px solid currentColor;outline-offset:3px;border-radius:6px}
+button{font:inherit;color:inherit;cursor:pointer}
+
+/* header */
+.hero{color:var(--dark);background:linear-gradient(90deg,var(--from) 50%,var(--to) 50%)}
+nav{position:sticky;top:0;z-index:10;color:var(--dark);background:linear-gradient(90deg,var(--from) 50%,var(--to) 50%);border-bottom:3px solid #0000;background-clip:border-box;background-origin:border-box}
+nav.stuck{border-color:var(--dark)}
+nav .wrap{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:60px}
+.logo{display:flex;align-items:center;gap:9px;min-height:44px;font:400 26px "Titan One",system-ui;text-decoration:none}
+.links{display:flex;gap:22px}
+.links a{min-height:44px;display:flex;align-items:center;font-weight:600;text-decoration:none;white-space:nowrap}
+.links a:hover,.links [aria-current]{text-decoration:underline;text-decoration-thickness:3px;text-underline-offset:6px}
+.slim{display:none}
+.top{display:grid;grid-template-columns:1fr 1fr;gap:clamp(32px,6vw,80px);align-items:end;padding-block:clamp(14px,2.5vw,32px) 26px}
+.top p{font-size:19px;font-weight:500;max-width:32em}
+.stage{display:grid;grid-template-columns:1fr 1fr;gap:20px clamp(32px,6vw,80px);padding-bottom:36px}
+.scene{position:relative;margin:0}
+.scene svg{display:block;width:100%;height:auto;border-radius:18px;border:3px solid var(--dark);background:#ffe7a8}
+.scene figcaption{position:absolute;right:14px;bottom:12px;background:var(--dark);color:#fff;font-weight:600;font-size:14px;padding:3px 12px;border-radius:99px}
+.say{position:absolute;background:#fff;border:2.5px solid var(--dark);border-radius:18px;padding:7px 13px;font-weight:700;font-size:clamp(14px,1.45vw,19px);line-height:1.2;transition:transform .45s cubic-bezier(.3,1.6,.5,1),opacity .25s;transform-origin:60% 120%}
+.say::after{content:"";position:absolute;bottom:-9px;width:14px;height:14px;background:#fff;border:solid var(--dark);border-width:0 2.5px 2.5px 0;transform:rotate(45deg)}
+.say.a{left:4%;top:5%;width:max-content;max-width:46%;text-wrap:balance}.say.a::after{right:22px}
+.say.b{right:4%;top:7%;width:max-content;max-width:42%;text-wrap:balance;transform-origin:30% 120%}.say.b::after{left:34px}
+.blink{animation:blink 5s infinite;transform-box:fill-box;transform-origin:center}
+.bob{animation:bob 5s ease-in-out infinite}.roll{animation:roll 7s ease-in-out infinite}
+@keyframes blink{0%,91%,97%,100%{transform:scaleY(1)}94%{transform:scaleY(.08)}}
+@keyframes bob{50%{transform:translateY(5px)}}@keyframes roll{50%{transform:translateX(-22px)}}
+
+/* sound strip: the state of each step comes from data-step */
+.strip{grid-column:1/-1;position:relative;height:172px;background:var(--dark);color:#fff;border-radius:18px;overflow:hidden}
+.lane{position:absolute;inset-inline:18px;height:44px;transition:top .7s cubic-bezier(.6,0,.2,1),opacity .5s}
+.voices{top:76px}.effects{top:76px;opacity:.75}
+.wave{position:absolute;inset-block:0;display:flex;align-items:center;gap:2px}
+.wave i{flex:1;height:calc(var(--h)*100%);border-radius:3px;background:var(--c);transition:height .6s,background .5s}
+.effects .wave{inset-inline:0}
+.slot{position:absolute;inset-block:0;color:var(--c)}
+.slot .wave{inset-inline:0}
+.words{position:absolute;bottom:calc(100% + 7px);left:0;right:-6%;display:grid;gap:3px;font-weight:600;font-size:16px;line-height:1.2;color:var(--c)}
+.words span{grid-area:1/1;align-self:end;opacity:0;transform:translateY(8px);transition:.4s}
+.fit{position:absolute;top:calc(100% + 8px);left:0;display:grid;gap:4px;width:100%;opacity:0;transition:opacity .4s}
+.fit b{height:7px;border-radius:9px;background:var(--c);opacity:.35}.fit b.ok{opacity:1}
+.tag{position:absolute;left:18px;font-size:14px;font-weight:600;opacity:0;transition:opacity .4s}
+.t1{top:14px}.t2{bottom:10px;color:var(--sea)}
+[data-step="1"] .slot i,[data-step="1"] .effects i{background:#fff}
+[data-step="2"] .voices{top:40px}[data-step="2"] .effects{top:96px;opacity:1}[data-step="2"] .tag{opacity:1}
+[data-step="3"] .voices,[data-step="4"] .voices,[data-step="5"] .voices{top:66px}
+[data-step="3"] .effects,[data-step="4"] .effects,[data-step="5"] .effects{top:132px;opacity:.28}
+[data-step="4"] .effects{opacity:0}
+[data-step="3"] .en,[data-step="4"] .nl,[data-step="5"] .nl{opacity:1;transform:none}
+[data-step="4"] .fit{opacity:1}[data-step="4"] .slot i{height:12%}
+[data-step="5"] .slot i,[data-step="6"] .slot i{height:calc(var(--n)*100%)}
+.stage:is([data-step="1"],[data-step="2"],[data-step="3"],[data-step="4"],[data-step="5"]) .dub .say{opacity:0;transform:scale(.3)}
+.steps{grid-column:1/-1;list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(6,1fr);gap:18px}
+.steps button{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:flex-start;width:100%;height:100%;padding-top:12px;border-top:6px solid #17120e40;font-size:15px;line-height:1.4}
+.steps b{display:block;font:400 20px/1.15 "Titan One",system-ui;margin-bottom:4px}
+.steps [aria-current]{border-color:var(--dark)}
+.steps button:focus-visible{outline:3px solid var(--dark);outline-offset:4px}
+.pause{position:absolute;right:12px;top:10px;min-height:44px;padding:0 14px;border:0;background:none;color:#fff;font-size:14px;font-weight:600;z-index:2}
+
+/* what for */
+.for{display:grid;grid-template-columns:1fr 1fr;gap:clamp(32px,6vw,80px)}
+.for p{margin-top:12px;font-size:19px;max-width:34em}
+
+/* clip */
+.clip{background:var(--dark);color:#fff}
+.clip .wrap{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:28px clamp(24px,4vw,56px)}
+.clip header{grid-column:1/-1;display:grid;gap:12px}
+.clip header p{max-width:44em;color:#d9cfc5}
+.player{position:relative;border-radius:18px;overflow:hidden;background:#000;aspect-ratio:1280/694}
+video{width:100%;height:100%;display:block}
+.big{position:absolute;inset:0;width:100%;border:0;background:#0000;display:grid;place-items:center}
+.big span{display:flex;align-items:center;gap:12px;background:#fff;color:var(--dark);font:400 21px "Titan One",system-ui;border-radius:99px;padding:14px 26px 14px 22px}
+.big span::before{content:"";border:solid transparent;border-width:10px 0 10px 16px;border-left-color:var(--dark)}
+.playing .big span{visibility:hidden}
+.switch{display:grid;grid-template-columns:1fr 1fr;margin-top:14px;gap:10px}
+.switch button{position:relative;overflow:hidden;min-height:58px;border:0;border-radius:14px;color:var(--dark);font-weight:700;padding:8px 14px;background:color-mix(in srgb,var(--c) 38%,#17120e);color:#fff}
+.switch button[aria-pressed=true]{background:var(--c);color:var(--dark)}
+.switch i{position:absolute;left:0;bottom:0;height:6px;width:0;background:#17120e}
+.lines{list-style:none;margin:0;padding:0;display:grid;gap:4px;align-content:space-between}
+.lines li{padding:9px 14px;border-radius:14px;line-height:1.35;font-size:16px;transition:background .2s}
+.lines b{display:block;font-size:14px;color:#b9aea3}
+.lines span{display:block}.lines .o{color:var(--from)}.lines .d{color:var(--to)}
+.lines .now{background:#3a312a}.lines .now b{color:#fff}
+
+/* ways */
+.ways{display:grid;grid-template-columns:repeat(3,1fr);gap:28px;margin-top:32px}
+.ways article{display:grid;grid-row:span 3;grid-template-rows:subgrid;gap:12px}
+.pic{border-radius:18px;border:3px solid var(--line);padding:20px;min-height:300px;display:grid;align-content:center;gap:12px;font-size:15px;line-height:1.45}
+.app{background:var(--from);color:var(--dark)}.cli{background:var(--dark);color:#fff}.agent{background:var(--to);color:var(--dark)}
+.app>*{background:#fff;border:2.5px solid var(--dark);border-radius:14px;padding:12px 16px;font-weight:600}
+.app .drop{border-style:dashed;text-align:center;padding-block:26px}.app .go{background:var(--dark);color:#fff;text-align:center}
+.app .lang{display:flex;justify-content:space-between}
+.cli pre{margin:0;overflow-x:auto;font-size:13px;line-height:2}.cli em{font-style:normal;color:var(--from)}.cli u{text-decoration:none;color:var(--to)}
+.agent p{background:#fff;border:2.5px solid var(--dark);border-radius:16px;padding:10px 14px;margin-right:12%}.agent p.me{background:var(--dark);color:#fff;margin:0 0 0 12%}
+.copy{display:flex;gap:10px;align-items:center;justify-content:space-between;background:light-dark(#f3ece5,#3a3029);border-radius:12px;padding:6px 6px 6px 14px}
+.copy button{flex:none;min-height:44px;border:0;border-radius:9px;padding:0 16px;font-weight:700;background:var(--ink);color:var(--bg)}
+.ways article>div:last-child{display:grid;gap:12px;align-content:start}
+
+/* tools */
+.tools{background:var(--from);color:var(--dark)}
+.job{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,3fr);gap:14px 40px;padding-block:26px;border-top:3px solid var(--dark)}
+.job:first-of-type{margin-top:32px}
+.job>div>p{margin-top:6px}
+.job ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:18px 32px}
+.job li{line-height:1.45;font-size:16px}
+.job li b{font-size:18px}
+.tag2{display:inline-block;font-size:13px;font-weight:700;border:2px solid var(--dark);border-radius:99px;padding:0 9px;margin-left:6px}
+.paid{background:var(--dark);color:#fff}.pick{background:var(--to)}
+.lead{max-width:44em;margin-top:14px;font-size:18px}
+
+/* switches */
+.group{margin-top:40px}
+.group>h3{padding-bottom:12px;border-bottom:3px solid var(--line)}
+dl{margin:0;display:grid;grid-template-columns:1fr 1fr;column-gap:clamp(28px,5vw,64px)}
+dl div{padding:13px 0;border-bottom:1px solid light-dark(#ddd2c7,#4a3f36)}
+dt{font-family:"DM Mono",ui-monospace,monospace;font-weight:500;font-size:15px;overflow-wrap:anywhere}
+.plain dt{font-family:inherit;font-weight:700;font-size:17px}
+dd{margin:3px 0 0;font-size:16px;line-height:1.45;color:var(--soft)}dd code{color:var(--ink)}
+
+footer{background:var(--to);color:var(--dark);padding-block:clamp(40px,6vw,72px)}
+footer .wrap{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:28px clamp(32px,6vw,80px);align-items:end}
+footer p{margin-top:12px;max-width:40em}
+.home{justify-self:end;display:inline-flex;align-items:center;min-height:56px;background:var(--dark);color:#fff;border-radius:99px;padding:0 28px;font-weight:700;text-decoration:none}
+.home:hover{text-decoration:underline}
+
+@media(max-width:1000px){.steps{grid-template-columns:repeat(3,1fr)}.ways{grid-template-columns:minmax(0,1fr)}.ways article{grid-row:auto;grid-template-rows:none}.pic{min-height:0;padding-block:28px}.clip .wrap{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:720px){
+  html{scroll-padding-top:56px}
+  .hero,nav{background:var(--from)}
+  nav .wrap{min-height:54px;gap:10px}.logo{font-size:20px;gap:6px}.logo img{width:24px;height:24px}
+  .links{gap:clamp(10px,3.4vw,18px);font-size:15px}.links .wide{display:none}.slim{display:inline}
+  .top{grid-template-columns:1fr;gap:12px;padding-block:6px 18px}.top p{font-size:17px}
+  .stage{grid-template-columns:minmax(0,1fr);gap:14px;padding-bottom:0}
+  .orig{order:1}.strip{order:2}.dub{order:3}.steps{order:4}
+  .strip{height:188px}.lane{margin-top:20px}.wave i:nth-child(even){display:none}.pause{top:0;right:4px}.words{font-size:14px}.voices .slot:last-child .words{left:-14%;right:-4%}
+  .dub,.steps{background:var(--to);box-shadow:0 0 0 100vmax var(--to);clip-path:inset(-14px -100vmax -1px)}
+  .dub{padding-top:0;clip-path:inset(-7px -100vmax -14px)}
+  .steps{display:grid;grid-template-columns:repeat(6,1fr);gap:0 6px;padding-block:0 24px;position:relative;min-height:142px}
+  .steps button{font-size:16px;height:44px;padding-top:0;border-top-width:8px}
+  .steps button>span{display:none;position:absolute;left:0;right:0;top:26px}
+  .steps [aria-current]>span{display:block}
+  .for,.job,.job ul,dl,footer .wrap{grid-template-columns:minmax(0,1fr)}
+  .home{justify-self:start}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
+</style>
+</head>
+<body id="top">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd98a"/><stop offset="1" stop-color="#ffb3a0"/></linearGradient>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#19a39b"/><stop offset="1" stop-color="#0c6f7c"/></linearGradient>
+    <linearGradient id="skin" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3d5a9c"/><stop offset="1" stop-color="#223468"/></linearGradient>
+    <clipPath id="body"><path d="M58 330C62 232 160 196 300 192S520 226 566 330Z"/></clipPath>
+  </defs>
+  <symbol id="film" viewBox="0 -64 640 436">
+    <rect y="-64" width="640" height="436" fill="url(#sky)"/>
+    <circle cx="322" cy="150" r="104" fill="#fff1c2"/>
+    <g fill="#ffe9d2"><path d="M20 214c10-20 34-22 46-8 14-16 44-12 50 8Z"/><path d="M520 190c10-22 38-22 48-6 14-12 38-6 42 6Z"/></g>
+    <path d="M0 236q320-14 640 0v136H0Z" fill="#5cc7bb"/>
+    <g class="bob">
+      <path d="M520 300c40-20 52-52 46-86-22-4-42-18-50-34 26-2 46 6 58 20 10-18 30-30 54-30-4 22-20 38-44 46 8 44-10 84-44 104Z" fill="#2b417c"/>
+      <path d="M58 330C62 232 160 196 300 192S520 226 566 330Z" fill="url(#skin)"/>
+      <g clip-path="url(#body)"><path d="M40 330c40-34 150-30 210 10H40Z" fill="#cfe0f2"/><g stroke="#8fa9cf" stroke-width="4" fill="none"><path d="M70 326q60-22 150 12"/><path d="M60 312q70-18 160 14"/></g><path d="M330 192c110 0 200 40 240 140H470c-10-70-60-120-140-140Z" fill="#1b2a57" opacity=".55"/></g>
+      <path d="M92 262Q150 214 262 199" stroke="#7f9bd4" stroke-width="6" fill="none" stroke-linecap="round"/>
+      <g class="blink"><ellipse cx="152" cy="272" rx="17" ry="19" fill="#fff"/><circle cx="156" cy="268" r="10" fill="#17120e"/><circle cx="160" cy="263" r="4" fill="#fff"/></g>
+      <path d="M136 246q16-10 34 0" stroke="#17120e" stroke-width="5" fill="none" stroke-linecap="round"/>
+      <!-- girl in a raincoat -->
+      <path d="M262 142q26-14 48 2l8 56h-66Z" fill="#ffc91a"/><path d="M292 137q12 2 18 7l8 56h-20Z" fill="#e59e0c"/>
+      <path d="M268 152l-44-12" stroke="#ffc91a" stroke-width="15" stroke-linecap="round"/><path d="M219 138l-15-4" stroke="#f0b58d" stroke-width="9" stroke-linecap="round"/>
+      <path d="M257 124c-4-34 14-46 30-46 20 0 34 16 28 48-6 20-50 20-58-2Z" fill="#ffc91a"/><path d="M296 80c16 4 24 20 19 46-3 9-12 13-22 14 12-18 14-40 3-60Z" fill="#e59e0c"/>
+      <ellipse cx="279" cy="116" rx="18" ry="21" fill="#f7c7a0"/><path d="M262 107q10-16 34-4-6-16-18-14-13 2-16 18Z" fill="#7a3418"/>
+      <circle cx="271" cy="115" r="2.8" fill="#17120e"/><circle cx="285" cy="115" r="2.8" fill="#17120e"/><path d="M270 124q8 10 14 0Z" fill="#8d2233"/>
+      <!-- captain -->
+      <path d="M348 144q32-16 60 2l10 56h-80Z" fill="#24304f"/><path d="M390 138q12 3 18 8l10 56h-24Z" fill="#161e36"/>
+      <g fill="#ffd21f"><circle cx="368" cy="168" r="3.5"/><circle cx="368" cy="184" r="3.5"/></g>
+      <ellipse cx="376" cy="108" rx="24" ry="27" fill="#eeb48c"/>
+      <path d="M351 110c-2 34 10 50 26 50s28-18 25-52c-8 12-14 12-24 10-10 2-20 2-27-8Z" fill="#fff"/><path d="M394 116l8-8c3 30-6 48-20 52 10-12 14-26 12-44Z" fill="#d8d4dc"/>
+      <path d="M366 125q8 5 17 0" stroke="#8d2233" stroke-width="4" fill="none" stroke-linecap="round"/>
+      <circle cx="366" cy="104" r="2.8" fill="#17120e"/><circle cx="383" cy="104" r="2.8" fill="#17120e"/><path d="M359 95l11-3M379 92l11 3" stroke="#fff" stroke-width="5" stroke-linecap="round"/><circle cx="374" cy="111" r="5" fill="#df8f6a"/>
+      <path d="M348 90c-4-26 54-30 56-2l-4 4h-48Z" fill="#fff"/><path d="M342 90q32-12 62 0l-2 7q-30-9-58 0Z" fill="#17120e"/><circle cx="374" cy="80" r="5" fill="#ffc91a"/>
+      <!-- boat -->
+      <path d="M200 178q138 18 262-2c-6 40-26 56-52 60H262c-34-4-54-24-62-58Z" fill="#e23b3b"/><path d="M212 204q120 16 240-2c-10 22-24 32-42 34H262c-24-4-40-14-50-32Z" fill="#ad2130"/>
+      <path d="M197 177q140 20 268-2" stroke="#fff" stroke-width="9" fill="none" stroke-linecap="round"/>
+      <path d="M430 160L500 246" stroke="#8a4b22" stroke-width="8" stroke-linecap="round"/><path d="M488 232l22 6 12 26-16 8-20-20Z" fill="#b2652f"/>
+    </g>
+    <g class="roll"><path d="M-40 306q40-26 80 0t80 0 80 0 80 0 80 0 80 0 80 0 80 0 80 0v90H-40Z" fill="url(#sea)"/><path d="M-40 306q40-26 80 0t80 0 80 0 80 0 80 0 80 0 80 0 80 0 80 0" stroke="#d6fff6" stroke-width="5" fill="none"/></g>
+    <path d="M0 344q50-20 100 0t100 0 100 0 100 0 100 0 100 0 100 0v40H0Z" fill="#0a5666"/>
+  </symbol>
+</svg>
+
+<nav aria-label="Main" id="menu"><div class="wrap">
+  <a class="logo" href="#top"><img src="favicon.svg" alt="" width="30" height="30">ReVoice</a>
+  <div class="links"><a href="#listen" hidden>Listen</a><a href="#use"><span class="wide">How to use it</span><span class="slim">Use</span></a><a href="#tools">Tools</a><a href="#switches">Switches</a><a class="wide" href="https://seedoubleyou.dev">seedoubleyou.dev</a></div>
+</div></nav>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="top">
+      <h1>Dub any video into another language, in the original voices</h1>
+      <p>Give ReVoice a clip or a whole film and pick a language. It writes a new file next to the original, with the same picture, the same music and the same characters, speaking your language.</p>
+    </div>
+    <div class="stage" id="stage" data-step="6">
+      <figure class="scene orig">
+        <svg viewBox="0 0 640 436" role="img" aria-label="A girl and an old captain stand in a small boat that has landed on the back of a whale"><use href="#film"/></svg>
+        <p class="say a">Land ahoy! We made it!</p><p class="say b">Er… it just blinked.</p>
+        <figcaption>English</figcaption>
+      </figure>
+      <figure class="scene dub">
+        <svg viewBox="0 0 640 436" role="img" aria-label="The same scene, now in Dutch"><use href="#film"/></svg>
+        <p class="say a" lang="nl">Land in zicht! We zijn er!</p><p class="say b" lang="nl">Eh… het knipperde net.</p>
+        <figcaption>Dutch</figcaption>
+      </figure>
+      <div class="strip">
+        <button class="pause" id="pause">Pause</button>
+        <span class="tag t1">Voices</span><span class="tag t2">Music and effects</span>
+        <div aria-hidden="true">
+          <div class="lane effects"><div class="wave" data-n="120" data-k="fx" style="--c:var(--sea)"></div></div>
+          <div class="lane voices">
+            <div class="slot" style="--c:var(--kid);left:3%;width:41%"><div class="words"><span class="en">Girl: Land ahoy! We made it!</span><span class="nl">Land in zicht! We zijn er!</span></div><div class="wave" data-n="46" data-k="a"></div><div class="fit"><b style="width:128%"></b><b class="ok" style="width:99%"></b><b style="width:62%"></b></div></div>
+            <div class="slot" style="--c:var(--cap);left:58%;width:34%"><div class="words"><span class="en">Captain: Er… it just blinked.</span><span class="nl">Eh… het knipperde net.</span></div><div class="wave" data-n="38" data-k="b"></div><div class="fit"><b style="width:120%"></b><b class="ok" style="width:98%"></b><b style="width:55%"></b></div></div>
+          </div>
+        </div>
+      </div>
+      <ol class="steps" id="steps">
+        <li><button><span><b>Prepare</b>Take the sound out of the film, and find its subtitles.</span></button></li>
+        <li><button><span><b>Separate</b>Lift the voices away from the music and effects.</span></button></li>
+        <li><button><span><b>Transcribe</b>Write down every line, and who says it.</span></button></li>
+        <li><button><span><b>Translate</b>Write each line in several lengths, so one fits the moment.</span></button></li>
+        <li><button><span><b>Voice</b>Speak it in the character’s own voice, in the same time.</span></button></li>
+        <li><button><span><b>Mix</b>Put the new voices in the scene, with its echo and its music.</span></button></li>
+      </ol>
+    </div>
+  </div>
+</header>
+
+<main>
+<section>
+  <div class="wrap for">
+    <div><h2>For your own projects</h2><p>Give your short film, course, travel video or family recording a second language, without calling everyone back to the microphone.</p></div>
+    <div><h2>For films you already have</h2><p>Dub a film from your own collection for personal use, so the whole family can follow it on the couch. Songs stay as they were sung.</p></div>
+  </div>
+</section>
+
+<!-- Shown only when example.mp4 is next to this page. -->
+<section class="clip" id="listen" hidden>
+  <div class="wrap">
+    <header><h2>Hear it before and after</h2><p>Sixteen seconds and four voices from <i>Home Alone</i> (1990), first in English, then dubbed into Dutch by ReVoice. Switch whenever you like.</p></header>
+    <div>
+      <div class="player" id="player">
+        <video id="video" poster="poster.jpg" playsinline></video>
+        <button class="big" id="big" aria-label="Play or pause the example"><span>Play</span></button>
+      </div>
+      <div class="switch">
+        <button id="before" aria-pressed="true" style="--c:var(--from)">Before: English<i></i></button>
+        <button id="after" aria-pressed="false" style="--c:var(--to)">After: Dutch<i></i></button>
+      </div>
+    </div>
+    <ul class="lines" id="lines">
+      <li><b>Peter</b><span class="o">You probably got the kind of traveler’s checks that don’t work in France or Canada.</span><span class="d" lang="nl">Jij hebt vast van die reischeques die in Frankrijk en Canada niet werken.</span></li>
+      <li><b>Kevin</b><span class="o">Did anyone order me a plain cheese?</span><span class="d" lang="nl">Heeft iemand een gewone kaaspizza voor me besteld?</span></li>
+      <li><b>Buzz</b><span class="o">Oh, yeah, we did. But if you want any, somebody’s gonna have to barf it all up, ’cause it’s gone.</span><span class="d" lang="nl">O ja, hebben we. Maar als je wat wilt, moet iemand het weer uitkotsen, want hij is op.</span></li>
+      <li><b>Kate</b><span class="o">Fuller, go easy on the Pepsi.</span><span class="d" lang="nl">Fuller, doe rustig aan met die Pepsi.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section id="use">
+  <div class="wrap">
+    <h2>Three ways to use it</h2>
+    <div class="ways">
+      <article>
+        <div class="pic app" aria-hidden="true"><div class="drop">Drop a film here</div><div class="lang"><span>Dub into</span><span>Dutch ▾</span></div><div class="go">Dub into Dutch</div></div>
+        <h3>In the app</h3>
+        <div><p>Drop a film, pick a language, press one button. Listen to lines while it works, change words, voices or emotion, and record just that line again. It opens in your browser and runs on your own computer.</p>
+        <div class="copy"><code>revoice ui</code><button>Copy</button></div></div>
+      </article>
+      <article>
+        <div class="pic cli" aria-hidden="true"><pre>revoice Movie.mkv --to nl --estimate
+revoice Movie.mkv --to nl --length 15:00
+revoice lines JOB --flagged
+revoice change JOB changes.json
+revoice Movie.mkv --to nl --continue
+<u>Movie.nl.mkv</u></pre></div>
+        <h3>On the command line</h3>
+        <div><p>One command does the whole film. Give it a folder to dub everything in it, stop after any step, or read the progress as JSON in your own scripts.</p>
+        <div class="copy"><code>revoice "Movie.mkv" --to nl</code><button>Copy</button></div></div>
+      </article>
+      <article>
+        <div class="pic agent" aria-hidden="true"><p class="me">Dub Movie.mp4 into Dutch with ReVoice.</p><p>I’ll start with the first 15 minutes, so you can listen before the rest. This is what it costs. Shall I go ahead?</p><p class="me">Yes, go.</p><p>All lines are translated. I’m reading them now, before the voices are recorded.</p></div>
+        <h3>With an AI agent</h3>
+        <div><p>Let an agent such as Claude Code run the dub. The included <code>AGENTS.md</code> teaches it to tell you the cost first, correct the lines before they are spoken, and keep you posted.</p>
+        <div class="copy"><code>Dub a film with ReVoice on this computer. First read AGENTS.md in the ReVoice folder and follow it. The film is:</code><button>Copy</button></div></div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="tools" id="tools">
+  <div class="wrap">
+    <h2>Pick a tool for every job</h2>
+    <p class="lead">Run everything free on your own computer, use paid services with your own keys, or mix the two. Choose them in the app under “Who does what”, or with <code>--engine JOB=NAME</code>.</p>
+    <div class="job"><div><h3>Split the sound</h3><p><code>separator</code></p></div><ul>
+      <li><b>demucs</b><span class="tag2">Free</span><br>Splits voices from music and effects on your computer.</li>
+      <li><b>mixed</b><span class="tag2 paid">Free + paid</span><span class="tag2 pick">Our pick</span><br>Demucs for the whole film, AudioShake for the loudest scenes.</li>
+      <li><b>audioshake</b><span class="tag2 paid">Paid</span><br>AudioShake for the whole film.</li>
+      <li><b>none</b><br>No splitting, for tests.</li></ul></div>
+    <div class="job"><div><h3>Write it down</h3><p><code>transcriber</code></p></div><ul>
+      <li><b>faster-whisper</b><span class="tag2">Free</span><br>Whisper large-v3 on your computer.</li>
+      <li><b>scribe</b><span class="tag2 paid">Paid</span><span class="tag2 pick">Our pick</span><br>ElevenLabs Scribe, which also tells the voices apart.</li>
+      <li><b>subtitles</b><span class="tag2">Free</span><br>Reads the film’s own subtitles instead of listening.</li></ul></div>
+    <div class="job"><div><h3>Tell voices apart</h3><p><code>diarizer</code></p></div><ul>
+      <li><b>pyannote</b><span class="tag2">Free</span><br>Works out who is speaking. Goes with Whisper.</li>
+      <li><b>single</b><br>One voice for everyone.</li></ul></div>
+    <div class="job"><div><h3>Translate</h3><p><code>translator</code></p></div><ul>
+      <li><b>claude</b><span class="tag2 paid">Paid</span><span class="tag2 pick">Our pick</span><br>Claude translates with the whole film as context.</li>
+      <li><b>ollama</b><span class="tag2">Free</span><br>A language model on your own computer.</li>
+      <li><b>hints</b><span class="tag2">Free</span><br>Uses subtitles you already have, word for word.</li></ul></div>
+    <div class="job"><div><h3>Speak</h3><p><code>voice</code></p></div><ul>
+      <li><b>dialogue</b><span class="tag2 paid">Free + paid</span><span class="tag2 pick">Our pick</span><br>ElevenLabs plays whole scenes as a conversation, then Chatterbox gives every line the character’s voice on your computer. Only text is sent out.</li>
+      <li><b>voxcpm</b><span class="tag2">Free</span><br>VoxCPM2, line by line, on a graphics card with 6 GB.</li>
+      <li><b>chatterbox</b><span class="tag2">Free</span><br>Line by line, for a smaller graphics card.</li>
+      <li><b>elevenlabs</b><span class="tag2 paid">Paid</span><br>Clones the voices at ElevenLabs. The original voices are sent there, and deleted after the run.</li>
+      <li><b>placeholder</b><br>A test tone, for trying things out.</li></ul></div>
+  </div>
+</section>
+
+<section id="switches">
+  <div class="wrap">
+    <h2>Every switch and option</h2>
+    <p class="lead">You need none of them to start. They are there for when you want a say in the details.</p>
+    <div class="group"><h3>What to dub</h3><dl>
+      <div><dt>--to LANG</dt><dd>The new language: <code>nl</code>, <code>Dutch</code> or <code>Nederlands</code> all work. Default <code>nl</code>.</dd></div>
+      <div><dt>--from LANG</dt><dd>The language of the original. Normally detected.</dd></div>
+      <div><dt>--subs FILE.srt</dt><dd>Subtitles as a hint for the translation. May be given more than once.</dd></div>
+      <div><dt>-o, --output FILE</dt><dd>Where the new file goes. Default: <code>Movie.nl.mkv</code>, next to the original.</dd></div>
+      <div><dt>--start TIME</dt><dd>Dub only a part, from here: <code>1:02:30</code>, <code>2:00</code> or seconds.</dd></div>
+      <div><dt>--length TIME</dt><dd>How long that part is.</dd></div>
+      <div><dt>--continue</dt><dd>Dub the next part and join it to the one before.</dd></div>
+      <div><dt>--songs keep</dt><dd>Songs stay in the original language.</dd></div></dl></div>
+    <div class="group"><h3>Tools and sound</h3><dl>
+      <div><dt>--engine STAGE=NAME</dt><dd>The tool for a job, from the list above. Once per job.</dd></div>
+      <div><dt>--quality standard|premium</dt><dd>For the jobs you didn’t choose a tool for: on your computer, or paid where you have a key.</dd></div>
+      <div><dt>--audioshake-minutes N</dt><dd>With <code>separator=mixed</code>: how much of the film AudioShake may do at most. Default 20.</dd></div>
+      <div><dt>--loudness PRESET</dt><dd><code>match</code> the original, or set it for <code>home</code>, <code>web</code>, <code>ebu</code> or <code>atsc</code>.</dd></div>
+      <div><dt>--echo match|less|none</dt><dd>How much of the room’s echo the new voices get. Free to change afterwards.</dd></div>
+      <div><dt>--device NAME</dt><dd><code>auto</code>, <code>cuda</code>, <code>mps</code> or <code>cpu</code>.</dd></div></dl></div>
+    <div class="group"><h3>Running it</h3><dl>
+      <div><dt>--estimate</dt><dd>Show the tools, the length and the output file, and dub nothing yet.</dd></div>
+      <div><dt>--until STEP</dt><dd>Stop after this step. <code>--until translate</code> lets you read the lines before they are recorded.</dd></div>
+      <div><dt>--redo STEP</dt><dd>Do this step and everything after it again. Paid steps are paid again.</dd></div>
+      <div><dt>--json</dt><dd>Progress as JSON lines, for scripts and agents.</dd></div>
+      <div><dt>--work-dir FOLDER</dt><dd>Keep the working files of this dub somewhere else.</dd></div>
+      <div><dt>--version, --help</dt><dd>Which version you have, and what it can do.</dd></div></dl></div>
+    <div class="group"><h3>Other commands</h3><dl>
+      <div><dt>revoice ui</dt><dd>Open the app. Also takes <code>--port N</code>, <code>--no-browser</code> and <code>--engine</code>.</dd></div>
+      <div><dt>revoice doctor</dt><dd>See what this computer can run and what is still missing.</dd></div>
+      <div><dt>revoice jobs</dt><dd>All your dubs and how far they are.</dd></div>
+      <div><dt>revoice lines JOB</dt><dd>Read the lines. Narrow it down with <code>--flagged</code>, <code>--start</code>, <code>--end</code>, <code>--ids</code>, <code>--speakers</code> or <code>--json</code>.</dd></div>
+      <div><dt>revoice change JOB FILE.json</dt><dd>Correct words, speakers, emotion or delivery. Only those lines are recorded again.</dd></div>
+      <div><dt>revoice setup chatterbox|voxcpm</dt><dd>Install a voice tool. <code>--cpu</code> for a computer without a graphics card.</dd></div></dl></div>
+    <div class="group plain"><h3>Only in the app</h3><dl>
+      <div><dt>Let me read the lines first</dt><dd>The dub waits after translating, so you can correct lines, speakers and songs.</dd></div>
+      <div><dt>Speaking faster to fit the time</dt><dd>At most 10, 20 or 30 %.</dd></div>
+      <div><dt>Keep the original sound</dt><dd>As a second track in the new file, so you can always switch back.</dd></div>
+      <div><dt>Review</dt><dd>Play the film with the new or original sound, jump to lines worth a listen and fix them.</dd></div></dl></div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div><h2>Every film is different</h2>
+    <p>How a dub turns out depends on many things: the recording, the language, the tools you pick and your computer. Some scenes will surprise you, and some will need a second take. Try a short part first, keep your original safe, and please respect the people whose voices and work you use. ReVoice comes as it is, without guarantees, so using it is at your own risk. We hope you have fun with it.</p></div>
+    <a class="home" href="https://seedoubleyou.dev">Back to seedoubleyou.dev</a>
+  </div>
+</footer>
+
+<script>
+{
+  const $ = id => document.getElementById(id);
+
+  // Header animation: CSS draws each state, this only moves from step to step.
+  const shape = {
+    fx: i => .22 + .2 * Math.abs(Math.sin(i * .21)) + .18 * Math.abs(Math.sin(i * 1.7)),
+    a: i => .2 + .75 * Math.abs(Math.sin(i * .33) * Math.cos(i * 1.1)),
+    b: i => .2 + .75 * Math.abs(Math.sin(i * .27 + 1) * Math.cos(i * .9)),
+  };
+  for (const wave of document.querySelectorAll('.wave')) {
+    const f = shape[wave.dataset.k];
+    wave.innerHTML = Array.from({ length: +wave.dataset.n }, (_, i) =>
+      `<i style="--h:${f(i).toFixed(2)};--n:${f(i * 1.37 + 5).toFixed(2)}"></i>`).join('');
+  }
+  const stage = $('stage'), buttons = [...$('steps').querySelectorAll('button')], pause = $('pause');
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let timer = 0, running = !still;
+  const show = n => {
+    stage.dataset.step = n;
+    buttons.forEach((b, i) => i === n - 1 ? b.setAttribute('aria-current', 'step') : b.removeAttribute('aria-current'));
+  };
+  const queue = () => {
+    clearTimeout(timer);
+    if (running) timer = setTimeout(() => { show(+stage.dataset.step % 6 + 1); queue(); }, stage.dataset.step === '6' ? 4500 : 3000);
+  };
+  const run = on => { running = on; pause.textContent = on ? 'Pause' : 'Play'; queue(); };
+  buttons.forEach((b, i) => b.addEventListener('click', () => { show(i + 1); run(false); }));
+  pause.addEventListener('click', () => run(!running));
+  show(6); run(running);
+
+  // Menu: a line under it once the page moves, and the section you are in is underlined.
+  const menu = $('menu'), links = [...menu.querySelectorAll('.links [href^="#"]')];
+  const place = () => {
+    menu.classList.toggle('stuck', scrollY > 8);
+    const end = scrollY + innerHeight >= document.documentElement.scrollHeight - 2;
+    const now = links.findLast(a => !a.hidden && $(a.hash.slice(1)).getBoundingClientRect().top < innerHeight * .35);
+    links.forEach(a => a === now && !end ? a.setAttribute('aria-current', 'true') : a.removeAttribute('aria-current'));
+  };
+  addEventListener('scroll', place, { passive: true });
+  addEventListener('resize', place);
+  place();
+
+  // Example: one file with the original first and the dub after it, so switching is only a jump in time.
+  const HALF = 16, STARTS = [0, 3.65, 6.55, 12.85];
+  const video = $('video'), sides = [$('before'), $('after')], lines = [...$('lines').children];
+  const update = () => {
+    const t = video.currentTime, side = t >= HALF ? 1 : 0, at = t - side * HALF;
+    sides.forEach((b, i) => {
+      b.setAttribute('aria-pressed', i === side);
+      b.lastElementChild.style.width = (i === side ? Math.min(at / HALF, 1) * 100 : 0) + '%';
+    });
+    const now = t > 0 ? STARTS.findLastIndex(s => at >= s) : -1;
+    lines.forEach((l, i) => l.classList.toggle('now', i === now));
+  };
+  const frame = () => { update(); if (!video.paused) requestAnimationFrame(frame); };
+  const play = () => video.play().catch(() => {});
+  // Loaded whole, so that switching works at once, also on hosts that can't send part of a file.
+  const label = $('big').firstElementChild;
+  label.textContent = 'Loading';
+  (async () => {
+    try {
+      const answer = await fetch('example.mp4');
+      if (!answer.ok) return;
+      $('listen').hidden = links[0].hidden = false;
+      const reader = answer.body.getReader(), parts = [];
+      let size = 0;
+      for (let part; !(part = await reader.read()).done;) {
+        parts.push(part.value);
+        size += part.value.length;
+        label.textContent = `Loading ${(size / 1e6).toFixed(1)} MB`;
+      }
+      video.src = URL.createObjectURL(new Blob(parts, { type: 'video/mp4' }));
+    } catch { video.src = 'example.mp4'; }
+    label.textContent = 'Play';
+  })();
+  $('big').addEventListener('click', () => video.paused ? play() : video.pause());
+  sides.forEach((b, i) => b.addEventListener('click', () => {
+    const at = video.ended ? 0 : video.currentTime % HALF;
+    video.currentTime = i * HALF + at;
+    play();
+  }));
+  video.addEventListener('play', () => { $('player').classList.add('playing'); frame(); });
+  for (const e of ['pause', 'ended']) video.addEventListener(e, () => $('player').classList.remove('playing'));
+  video.addEventListener('seeked', update);
+
+  for (const b of document.querySelectorAll('.copy button')) b.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(b.previousElementSibling.textContent); b.textContent = 'Copied'; }
+    catch { getSelection().selectAllChildren(b.previousElementSibling); b.textContent = 'Selected'; }
+    setTimeout(() => b.textContent = 'Copy', 1800);
+  });
+}
+</script>
+</body>
+</html>
