@@ -229,7 +229,7 @@ footer p{margin-top:12px;max-width:40em}
 
 <nav aria-label="Main" id="menu"><div class="wrap">
   <a class="logo" href="#top"><img src="favicon.svg" alt="" width="30" height="30">ReVoice</a>
-  <div class="links"><a href="#listen" hidden>Listen</a><a href="#use"><span class="wide">How to use it</span><span class="slim">Use</span></a><a href="#tools">Tools</a><a href="#switches">Switches</a><a class="wide" href="https://seedoubleyou.dev">seedoubleyou.dev</a></div>
+  <div class="links"><a href="#listen">Listen</a><a href="#use"><span class="wide">How to use it</span><span class="slim">Use</span></a><a href="#tools">Tools</a><a href="#switches">Switches</a><a class="wide" href="https://seedoubleyou.dev">seedoubleyou.dev</a></div>
 </div></nav>
 
 <header class="hero">
@@ -280,8 +280,8 @@ footer p{margin-top:12px;max-width:40em}
   </div>
 </section>
 
-<!-- Shown only when example.mp4 is next to this page. -->
-<section class="clip" id="listen" hidden>
+<!-- Hides itself when example.mp4 is not next to this page. -->
+<section class="clip" id="listen">
   <div class="wrap">
     <header><h2>Hear it before and after</h2><p>Two people, one bridge in Amsterdam, and the end of a love story: a scene from the open film <i>Tears of Steel</i>, first in English, then dubbed into Dutch by ReVoice. Switch whenever you like.</p></header>
     <div>
@@ -479,8 +479,7 @@ revoice Movie.mkv --to nl --continue
   (async () => {
     try {
       const answer = await fetch('example.mp4');
-      if (!answer.ok) return;
-      $('listen').hidden = links[0].hidden = false;
+      if (!answer.ok) { $('listen').hidden = links[0].hidden = true; return; }
       const reader = answer.body.getReader(), parts = [];
       let size = 0;
       for (let part; !(part = await reader.read()).done;) {
