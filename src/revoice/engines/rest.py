@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import re
 import time
 import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+
+from .base import OutOfCredits
 
 
 class HTTPError(RuntimeError):
@@ -17,6 +21,26 @@ class HTTPError(RuntimeError):
         super().__init__(f"HTTP {status} from {url}: {body[:500]}")
         self.status = status
         self.body = body
+
+
+_USED_UP = re.compile(r"quota_exceeded|payment_required|exceeds your quota|"
+                      r"(insufficient|not enough|out of|no)[ _](remaining |available )?"
+                      r"(credit|quota|balance|funds)", re.I)
+
+
+def used_up(text: str) -> bool:
+    """Whether a service's error says that the account has no credits left."""
+    return bool(_USED_UP.search(text))
+
+
+def refused(text: str) -> bool:
+    """Whether a service's error says that it will not speak these words."""
+    return "content_against_policy" in text or "may violate our Terms of Service" in text
+
+
+def _service(url: str) -> str:
+    host = urlsplit(url).hostname or url
+    return {"api.elevenlabs.io": "ElevenLabs", "api.audioshake.ai": "AudioShake"}.get(host, host)
 
 
 def _multipart(fields: dict[str, Any], files: dict[str, Path | list[Path]]) -> tuple[bytes, str]:
@@ -40,6 +64,16 @@ def _multipart(fields: dict[str, Any], files: dict[str, Path | list[Path]]) -> t
     return bytes(out), f"multipart/form-data; boundary={boundary}"
 
 
+def _said(body: str) -> str:
+    """The sentence in a service's error answer."""
+    try:
+        d = json.loads(body)
+        d = d.get("detail") or d.get("error") or d
+        return str(d.get("message") or "") if isinstance(d, dict) else str(d)
+    except (ValueError, AttributeError):
+        return ""
+
+
 def request(method: str, url: str, *, headers: dict[str, str] | None = None,
             json_body: Any = None, fields: dict[str, Any] | None = None,
             files: dict[str, Path | list[Path]] | None = None, timeout: float = 600,
@@ -58,6 +92,9 @@ def request(method: str, url: str, *, headers: dict[str, str] | None = None,
                 return resp.read()
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace")
+            # Services differ in the status they give this; ElevenLabs has used 401 and 402.
+            if e.code == 402 or (e.code in (400, 401, 403, 429) and used_up(body)):
+                raise OutOfCredits(_service(url), _said(body)) from None
             if e.code in (429, 500, 502, 503, 504) and attempt < retries:
                 time.sleep(float(e.headers.get("retry-after") or 2 ** (attempt + 1)))
                 continue

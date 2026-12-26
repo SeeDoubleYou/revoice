@@ -17,8 +17,8 @@ dependencies = [
 # Translation with Claude (default translator; needs ANTHROPIC_API_KEY or `ant auth login`).
 claude = ["anthropic>=0.75"]
 # Local engines for an NVIDIA GPU (or a slow CPU run). Install PyTorch with CUDA first:
-# https://pytorch.org/get-started/locally/  The local voice engine (Chatterbox) pins an older
-# PyTorch, so it goes in its own environment: `revoice setup chatterbox`.
+# https://pytorch.org/get-started/locally/  The local voice engines pin another
+# PyTorch, so they go in their own environment: `revoice setup voxcpm`.
 local = [
     "anthropic>=0.75",
     "demucs>=4.1",
@@ -34,6 +34,9 @@ revoice = "revoice.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"revoice.ui" = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from .atomic import read_text, replace
+
 
 @dataclass
 class Word:
@@ -31,6 +33,7 @@ class Render:
     duration: float           # after fitting
     stretch: float            # raw_duration / duration (1.0 = untouched, >1 = sped up)
     engine: str
+    heard: float | None = None  # how much of it speech recognition understood, 0..1; None: not checked
 
 
 @dataclass
@@ -48,6 +51,9 @@ class Utterance:
     render: Render | None = None
     flags: list[str] = field(default_factory=list)   # reasons a human may want to listen
     locked: bool = False                       # set by review: never re-translate this line
+    delivery: str = ""                         # how to play it, e.g. "annoyed, in a hurry"
+    emotion: str = "original"                  # original | calmer | stronger, set by review
+    take: int = 0                              # raised by review to record the same words again
 
     @property
     def duration(self) -> float:
@@ -62,6 +68,8 @@ class Utterance:
 class Speaker:
     id: str
     name: str                                  # "Speaker 1" until a character name is known
+    kind: str = ""                             # man | woman | boy | girl, where the dialogue tells
+    known: bool = False                        # met in an earlier part of the film
     voice_ref: str | None = None               # reference WAV for cloning, relative to job dir
     voice_ref_seconds: float = 0.0
     engine_voice_ids: dict[str, str] = field(default_factory=dict)  # e.g. ElevenLabs voice id
@@ -76,6 +84,9 @@ class Script:
     utterances: list[Utterance] = field(default_factory=list)
     speakers: dict[str, Speaker] = field(default_factory=dict)
     glossary: dict[str, str] = field(default_factory=dict)  # names and terms kept consistent
+    address: list[str] = field(default_factory=list)        # who says "je" to whom, and who "u"
+    cast: bool = False                         # who says what was checked against the dialogue
+    before: list[str] = field(default_factory=list)         # the last lines of the part before
 
     # ---- queries -------------------------------------------------------------------------------
 
@@ -115,11 +126,11 @@ class Script:
         path = Path(path)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, path)   # atomic, so a crash never leaves half a script
+        replace(tmp, path)   # atomic, so a crash never leaves half a script
 
     @classmethod
     def load(cls, path: str | os.PathLike) -> "Script":
-        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+        return cls.from_dict(json.loads(read_text(path)))
 
 
 def _known(cls: type, data: dict[str, Any]) -> dict[str, Any]:

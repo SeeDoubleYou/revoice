@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-from .base import (Context, Diarizer, Engine, EngineUnavailable, LineRequest, Segment,
-                   Separator, Stems, Transcriber, Transcript, Translator, VoiceEngine)
-from .separation import AudioShakeSeparator, DemucsSeparator, NoSeparation
+from .base import (Context, Diarizer, Engine, EngineUnavailable, LineRequest, OutOfCredits, Refused,
+                   Segment, Separator, Stems, Transcriber, Transcript, Translator, VoiceEngine)
+from .separation import AudioShakeSeparator, DemucsSeparator, MixedSeparator, NoSeparation
 from .transcription import (ElevenLabsScribe, FasterWhisper, FromTranscript, PyannoteDiarizer,
-                            SingleSpeaker, SubtitleTranscriber)
+                            SingleSpeaker, SubtitleTranscriber, TakeListener)
 from .translation import ClaudeTranslator, OllamaTranslator, SubtitleHintTranslator
-from .voice import ChatterboxVoice, ElevenLabsVoice, PlaceholderVoice
+from .voice import (ChatterboxVoice, DialogueVoice, ElevenLabsVoice, PlaceholderVoice,
+                    VoxCPMVoice)
 
 STAGES: dict[str, list[type[Engine]]] = {
-    "separator": [DemucsSeparator, AudioShakeSeparator, NoSeparation],
+    "separator": [DemucsSeparator, MixedSeparator, AudioShakeSeparator, NoSeparation],
     "transcriber": [FasterWhisper, ElevenLabsScribe, SubtitleTranscriber],
     "diarizer": [PyannoteDiarizer, FromTranscript, SingleSpeaker],
     "translator": [ClaudeTranslator, OllamaTranslator, SubtitleHintTranslator],
-    "voice": [ChatterboxVoice, ElevenLabsVoice, PlaceholderVoice],
+    "voice": [DialogueVoice, VoxCPMVoice, ChatterboxVoice, ElevenLabsVoice, PlaceholderVoice],
 }
 
 # Preference order per quality tier. Fallback-tier engines are tried last and come with a warning;
@@ -26,14 +27,14 @@ PREFERENCE: dict[str, dict[str, list[str]]] = {
         "transcriber": ["faster-whisper", "scribe", "subtitles"],
         "diarizer": ["pyannote", "single"],
         "translator": ["claude", "ollama", "hints"],
-        "voice": ["chatterbox", "elevenlabs"],
+        "voice": ["voxcpm", "chatterbox", "elevenlabs"],
     },
     "premium": {
         "separator": ["audioshake", "demucs", "none"],
         "transcriber": ["scribe", "faster-whisper", "subtitles"],
         "diarizer": ["pyannote", "single"],
         "translator": ["claude", "ollama", "hints"],
-        "voice": ["elevenlabs", "chatterbox"],
+        "voice": ["dialogue", "elevenlabs", "voxcpm", "chatterbox"],
     },
 }
 
@@ -87,6 +88,6 @@ def status(lang: str | None = None) -> list[tuple[str, str, str, str | None]]:
     return rows
 
 
-__all__ = ["Context", "Diarizer", "Engine", "EngineUnavailable", "LineRequest", "Segment",
-           "Separator", "Stems", "Transcriber", "Transcript", "Translator", "VoiceEngine",
-           "STAGES", "PREFERENCE", "choose", "get", "status"]
+__all__ = ["Context", "Diarizer", "Engine", "EngineUnavailable", "LineRequest", "OutOfCredits",
+           "Refused", "Segment", "Separator", "Stems", "Transcriber", "Transcript", "Translator", "VoiceEngine",
+           "TakeListener", "STAGES", "PREFERENCE", "choose", "get", "status"]

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReVoice</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="#/"><img src="/static/icon.svg" alt="" width="28" height="28">ReVoice</a>
+  <nav>
+    <span id="device" class="device"></span>
+    <a href="#/">New dub</a>
+    <a href="#/jobs" id="nav-jobs">Dubs</a>
+    <a href="#/settings">Settings</a>
+    <a href="#/help">Help</a>
+  </nav>
+</header>
+<div id="offline" class="banner" role="alert" hidden>ReVoice has stopped. Start it again with <code>revoice ui</code>; this page reconnects by itself.</div>
+<main id="view"></main>
+<div id="toast" role="status" aria-live="polite"></div>
+<noscript>ReVoice needs JavaScript.</noscript>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

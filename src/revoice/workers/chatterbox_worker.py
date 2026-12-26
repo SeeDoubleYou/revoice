@@ -6,15 +6,40 @@ one JSON request per line in, one JSON reply per line out. Standard library + ch
 
 Request:  {"text": "...", "lang": "nl", "prompt": "/path/ref.wav" | null,
            "exaggeration": 0.5, "cfg_weight": 0.5, "out": "/path/out.wav"}
-Reply:    {"ok": true, "sr": 24000, "seconds": 2.31}  or  {"ok": false, "error": "..."}
+Reply:    {"ok": true, "sr": 24000, "seconds": 2.31, "text_end": 1.2 | null}  or  {"ok": false, "error": "..."}
 """
 
 import json
+import os
 import sys
 import wave
 
+FRAMES = 25         # speech tokens per second
+
+
+def stop_after_text(analyzer_class) -> None:
+    """End a take soon after its words. Left alone, Chatterbox often goes on for seconds with noise
+    or says the line again, most of all when the line is short."""
+    import torch
+    step = analyzer_class.step
+
+    def step_and_stop(self, logits, next_token=None):
+        logits = step(self, logits, next_token)
+        done = self.completed_at        # it is then at the last few letters
+        if done is not None and self.alignment.shape[0] > done + FRAMES:
+            logits = torch.full_like(logits, -(2 ** 15))
+            logits[..., self.eos_idx] = 2 ** 15
+        return logits
+
+    analyzer_class.step = step_and_stop
+
 
 def main() -> None:
+    # Keep library prints off the reply channel. They start while the model loads.
+    out = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+
     import torch
     from chatterbox.mtl_tts import ChatterboxMultilingualTTS
 
@@ -22,8 +47,8 @@ def main() -> None:
     if device == "cuda" and not torch.cuda.is_available():
         device = "cpu"
     model = ChatterboxMultilingualTTS.from_pretrained(device=device)
-    out = sys.stdout
-    sys.stdout = sys.stderr            # keep library prints off the reply channel
+    from chatterbox.models.t3.inference.alignment_stream_analyzer import AlignmentStreamAnalyzer
+    stop_after_text(AlignmentStreamAnalyzer)
     out.write(json.dumps({"ok": True, "ready": True, "device": device}) + "\n")
     out.flush()
     for line in sys.stdin:
@@ -31,6 +56,8 @@ def main() -> None:
             continue
         try:
             req = json.loads(line)
+            for layer in model.t3.tfmr.layers:      # every take adds hooks and leaves them behind
+                layer.self_attn._forward_hooks.clear()
             wav = model.generate(req["text"], language_id=req["lang"],
                                  audio_prompt_path=req.get("prompt"),
                                  exaggeration=float(req.get("exaggeration", 0.5)),
@@ -41,7 +68,9 @@ def main() -> None:
                 w.setsampwidth(2)
                 w.setframerate(model.sr)
                 w.writeframes(pcm)
-            reply = {"ok": True, "sr": model.sr, "seconds": len(pcm) / 2 / model.sr}
+            done = model.t3.patched_model.alignment_stream_analyzer.completed_at
+            reply = {"ok": True, "sr": model.sr, "seconds": len(pcm) / 2 / model.sr,
+                     "text_end": None if done is None else done / FRAMES}
         except Exception as e:  # report and keep serving
             reply = {"ok": False, "error": f"{type(e).__name__}: {e}"}
         out.write(json.dumps(reply) + "\n")

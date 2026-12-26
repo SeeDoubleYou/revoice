@@ -7,12 +7,16 @@ pipeline predicts how long each takes to speak and keeps the best one that fits.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import socket
 from pathlib import Path
+from urllib.parse import urlsplit
 
+from ..atomic import write_text
 from ..languages import LANGUAGES
-from .base import LineRequest, Translator, env, module_missing
+from .base import LineRequest, OutOfCredits, Translator, env, module_missing
 from .rest import request_json
 
 # ---- prompts (shared by the LLM engines) -------------------------------------------------------
@@ -30,6 +34,10 @@ them word for word.
 spoken in time, so prefer a shorter phrasing over a literal one when they mean the same.
 - The existing {target} subtitle, when given, is a hint: use its word choices and names where they \
 fit, but subtitles are condensed for reading, so add back nuance when there is time.
+- The original comes from speech recognition and can be misheard. Where a line makes no sense, work \
+out from the scene and the subtitle what was really said, and translate that.
+- Someone who only hears the dub must understand every line. Never cut a line down to a fragment \
+that only makes sense beside the original.
 - Output only the spoken words: no stage directions, speaker names, quotes or notes."""
 
 GLOSSARY_TASK = """Read the whole script above. Return:
@@ -38,11 +46,28 @@ GLOSSARY_TASK = """Read the whole script above. Return:
 2. address: for {target}, which form of address each pair of characters uses (for Dutch: "je" or \
 "u"), as short notes.
 3. speaker_names: for each speaker id, the character's name if the dialogue makes it clear (someone \
-addresses them by name, or they introduce themselves); omit speakers you are not sure about."""
+addresses them by name, or they introduce themselves), else an empty name. Also what kind of person \
+speaks: man, woman, boy or girl, or unclear when the dialogue leaves it open."""
+
+WHO_TASK = """The speaker labels in the script above come from software that tells voices apart by \
+sound. In busy scenes it goes wrong: people who sound alike share a label, one person has several, or \
+a quick exchange between two people is one line. Work out who really says each line, from what is \
+said, who is addressed, who answers, and what you know of this film if you recognise it. A label is \
+evidence too: where the dialogue leaves it open, follow the person that label mostly belongs to.
+Return:
+1. people: everyone who speaks, by character name, or by a short description for someone without one \
+("Pizza boy", "Van driver"). For people known from earlier parts, use exactly the same name. Say what \
+kind of person each is. The words of a song on the soundtrack, on television or sung by someone \
+belong to a "singer", named after the song; songs are not dubbed.
+2. lines: for every line id, who says it: a name from people.
+3. splits: only lines in which more than one person speaks: the line cut into parts, each with who \
+says it. The parts together must be the exact words of the line, in the same order."""
 
 CHUNK_TASK = """Translate these lines into {target}. For each line give 3 candidates: the most \
 natural translation that fits the budget, a shorter one, and a still shorter one that keeps the \
 essential meaning. All three must be complete, speakable lines.
+Also give the delivery: two to five plain English words for how the actor plays the line in this \
+scene, about the voice only, e.g. "annoyed, in a hurry" or "whispering, scared".
 
 {lines}"""
 
@@ -52,7 +77,8 @@ SHORTEN_TASK = """This {target} line for {speaker} took {ratio:.0%} of the time 
 Original ({source_lang}): "{source}"
 {hint}
 Give 3 shorter {target} versions, each at most {words} words, that keep the essential meaning and \
-still sound natural when spoken."""
+still sound natural when spoken. Each must be something a person would really say, not a telegram: \
+leave out a side detail rather than the small words that hold a sentence together."""
 
 
 def _budget_words(seconds: float, lang: str) -> int:
@@ -88,8 +114,9 @@ _CANDIDATES_SCHEMA = {
                 "properties": {
                     "id": {"type": "string"},
                     "candidates": {"type": "array", "items": {"type": "string"}},
+                    "delivery": {"type": "string"},
                 },
-                "required": ["id", "candidates"],
+                "required": ["id", "candidates", "delivery"],
                 "additionalProperties": False,
             },
         }
@@ -108,12 +135,30 @@ _GLOSSARY_SCHEMA = {
         "address": {"type": "array", "items": {"type": "string"}},
         "speaker_names": {"type": "array", "items": {
             "type": "object",
-            "properties": {"speaker": {"type": "string"}, "name": {"type": "string"}},
-            "required": ["speaker", "name"], "additionalProperties": False}},
+            "properties": {"speaker": {"type": "string"}, "name": {"type": "string"},
+                           "kind": {"type": "string",
+                                    "enum": ["man", "woman", "boy", "girl", "unclear"]}},
+            "required": ["speaker", "name", "kind"], "additionalProperties": False}},
     },
     "required": ["glossary", "address", "speaker_names"],
     "additionalProperties": False,
 }
+
+def _object(**properties) -> dict:
+    return {"type": "object", "properties": properties, "required": list(properties),
+            "additionalProperties": False}
+
+
+def _list(item: dict) -> dict:
+    return {"type": "array", "items": item}
+
+
+_TEXT = {"type": "string"}
+_WHO_SCHEMA = _object(
+    people=_list(_object(name=_TEXT, kind={"type": "string", "enum": [
+        "man", "woman", "boy", "girl", "singer", "unclear"]})),
+    lines=_list(_object(id=_TEXT, who=_TEXT)),
+    splits=_list(_object(id=_TEXT, parts=_list(_object(who=_TEXT, text=_TEXT)))))
 
 _SHORTER_SCHEMA = {
     "type": "object",
@@ -123,6 +168,18 @@ _SHORTER_SCHEMA = {
 }
 
 CHUNK = 40
+
+
+def _set_delivery(script, item: dict) -> None:
+    note = re.sub(r"[^\w ,'-]", "", str(item.get("delivery") or "")).strip()[:80]
+    for u in script.utterances:
+        if u.id == str(item.get("id")):
+            u.delivery = note
+
+
+# No credits, or a spend limit: the tier's (a 429 with a code) or one's own (a 400).
+_USED_UP = re.compile(r"credit balance is too low|enforced_spend_limit_reached|billing_error|"
+                      r"reached your (specified )?(workspace )?API usage limits", re.I)
 
 
 class ClaudeTranslator(Translator):
@@ -152,16 +209,36 @@ class ClaudeTranslator(Translator):
         self._notes = ""
 
     def _ask(self, task: str, schema: dict, script) -> dict:
-        resp = self.client.beta.messages.create(
+        """Claude's answer. Answers are kept in the dub's folder: after a pause the same questions
+        come by again, up to the one that was not answered yet, and cost nothing."""
+        key = json.dumps([self.model, self.effort, self._system_blocks(script), task, schema])
+        kept = self.ctx.path("answers", hashlib.sha1(key.encode()).hexdigest()[:20] + ".json")
+        if kept.exists():
+            return json.loads(kept.read_text(encoding="utf-8"))
+        import anthropic
+        try:
+            answer = self._send(task, schema, script)
+        except anthropic.APIStatusError as e:
+            if e.status_code == 402 or _USED_UP.search(str(e)):
+                raise OutOfCredits("Claude", str(getattr(e, "message", e))) from None
+            raise
+        write_text(kept, json.dumps(answer))
+        return answer
+
+    def _send(self, task: str, schema: dict, script) -> dict:
+        # Streamed: the SDK refuses a long answer in one piece, as it could time out.
+        with self.client.beta.messages.stream(
             model=self.model,
-            max_tokens=32_000,
+            max_tokens=128_000,         # who says what in a whole film is one long answer
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
             system=self._system_blocks(script),
             output_config={"effort": self.effort,
                            "format": {"type": "json_schema", "schema": schema}},
             messages=[{"role": "user", "content": task}],
-        )
+        ) as stream:
+            resp = stream.get_final_message()
+        self._count(resp.usage)
         if resp.stop_reason == "refusal":
             raise RuntimeError("Claude declined to translate this part of the script.")
         if resp.stop_reason == "max_tokens":
@@ -169,11 +246,32 @@ class ClaudeTranslator(Translator):
         text = "".join(b.text for b in resp.content if b.type == "text")
         return json.loads(text)
 
+    def _count(self, usage) -> None:
+        """Add up what this dub used, in `usage.json` in its folder."""
+        path = self.ctx.path("usage.json")
+        try:
+            total = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            total = {}
+        mine = total.setdefault("claude", {"requests": 0})
+        mine["requests"] += 1
+        for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                  "cache_read_input_tokens"):
+            mine[k] = mine.get(k, 0) + (getattr(usage, k, None) or 0)
+        write_text(path, json.dumps(total, indent=1))
+
     def _system_blocks(self, script) -> list[dict]:
         target = LANGUAGES[script.target_lang].name
         source = LANGUAGES[script.source_lang].name if script.source_lang in LANGUAGES else "source"
         listing = _script_listing(script)
         notes = f"\n\nGlossary and notes:\n{self._notes}" if self._notes else ""
+        known = [f"{s.id} = {s.name}" for s in script.speakers.values() if s.known]
+        if known:
+            notes += "\n\nThis is a later part of the film. Speakers from the earlier parts:\n" \
+                     + "\n".join(known)
+        if script.before:
+            notes += "\n\nThe last lines before this part, as they were dubbed:\n" \
+                     + "\n".join(script.before)
         return [
             {"type": "text", "text": SYSTEM.format(target=target)},
             {"type": "text",
@@ -182,13 +280,20 @@ class ClaudeTranslator(Translator):
              "cache_control": {"type": "ephemeral"}},
         ]
 
+    def who_speaks(self, script) -> dict:
+        return self._ask(WHO_TASK, _WHO_SCHEMA, script)
+
     def name_speakers(self, script) -> dict[str, str]:
         target = LANGUAGES[script.target_lang].name
         data = self._ask(GLOSSARY_TASK.format(target=target), _GLOSSARY_SCHEMA, script)
         for g in data.get("glossary", []):
             script.glossary[g["term"]] = g["translation"]
-        notes = [f"{k} -> {v}" for k, v in script.glossary.items()] + data.get("address", [])
-        self._notes = "\n".join(notes)
+        script.address = list(dict.fromkeys([*script.address, *data.get("address", [])]))
+        self._notes = "\n".join([*(f"{k} -> {v}" for k, v in script.glossary.items()), *script.address])
+        for d in data.get("speaker_names", []):
+            spk = script.speakers.get(d["speaker"])
+            if spk and not spk.kind and d.get("kind") != "unclear":
+                spk.kind = d.get("kind", "")
         return {d["speaker"]: d["name"] for d in data.get("speaker_names", [])}
 
     def translate(self, script, lines: list[LineRequest]) -> dict[str, list[str]]:
@@ -203,6 +308,7 @@ class ClaudeTranslator(Translator):
                 cands = [c.strip() for c in item.get("candidates", []) if c.strip()]
                 if cands:
                     out[str(item["id"])] = cands
+                    _set_delivery(script, item)
             self.ctx.progress.emit("translate", min(1.0, (i + len(chunk)) / len(lines)))
         missing = [ln for ln in lines if ln.id not in out]
         if missing and len(missing) < len(lines):
@@ -233,12 +339,17 @@ class OllamaTranslator(Translator):
     name = "ollama"
     tier = "standard"
     description = "local LLM through Ollama (free, offline; quality depends on the model)"
-    url = env("OLLAMA_HOST") or "http://localhost:11434"
+    url = env("OLLAMA_HOST") or "http://127.0.0.1:11434"
     model = env("REVOICE_OLLAMA_MODEL") or "qwen3:32b"
 
     @classmethod
     def check(cls, ctx=None):
         try:
+            # Windows takes 2 s to say that nothing listens on a port; the app asks this often.
+            at = urlsplit(cls.url)
+            local = at.hostname in ("127.0.0.1", "localhost")
+            socket.create_connection((at.hostname, at.port or (443 if at.scheme == "https" else 80)),
+                                     timeout=0.4 if local else 2).close()
             tags = request_json("GET", f"{cls.url}/api/tags", timeout=2, retries=0)
         except Exception:
             return "start Ollama (https://ollama.com) or set OLLAMA_HOST"
@@ -276,6 +387,7 @@ class OllamaTranslator(Translator):
                 if str(item.get("id")) in by_id:
                     out[str(item["id"])] = [c.strip() for c in item.get("candidates", [])
                                             if c.strip()]
+                    _set_delivery(script, item)
             self.ctx.progress.emit("translate", min(1.0, (i + len(chunk)) / len(lines)))
         return out
 
