@@ -1,6 +1,7 @@
 # ReVoice
 
 Dub videos, from clips to full movies, into a new language with the original actors' own voices.
+See and hear it on the [project page](https://seedoubleyou.dev/revoice/).
 
 ```bash
 revoice ui
@@ -100,7 +101,7 @@ You need:
   `brew install ffmpeg`, Linux: your package manager)
 - for the services on your own computer, an NVIDIA graphics card with 6 GB, and about 40 GB of free disk
   for the models and one film
-- this repository is private: `gh auth login`, or another way to reach it with git
+- [git](https://git-scm.com/downloads) (Windows: `winget install Git.Git`)
 
 **Windows (PowerShell):**
 

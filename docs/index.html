@@ -133,6 +133,18 @@ video{width:100%;height:100%;display:block}
 .copy button{flex:none;min-height:44px;border:0;border-radius:9px;padding:0 16px;font-weight:700;background:var(--ink);color:var(--bg)}
 .ways article>div:last-child{display:grid;gap:12px;align-content:start}
 
+/* try */
+.btn{display:inline-flex;align-items:center;min-height:54px;background:var(--dark);color:#fff;border-radius:99px;padding:0 26px;font-weight:700;text-decoration:none}
+.btn:hover{text-decoration:underline}
+.go2{grid-column:1;display:flex;flex-wrap:wrap;align-items:center;gap:10px 24px}
+.go2 a:last-child{min-height:44px;display:flex;align-items:center;font-weight:600}
+.top{row-gap:22px}
+.try{background:var(--to);color:var(--dark)}
+.try .wrap{display:grid;grid-template-columns:1fr 1fr;gap:28px clamp(32px,6vw,80px)}
+.try .btn{margin-top:22px}.url{margin-top:12px;font-weight:600;overflow-wrap:anywhere}
+.try ul{margin:0 0 18px;padding:0;list-style:none;display:grid;gap:14px}
+.try .copy{background:#fff;color:var(--dark)}.try .copy button{background:var(--dark);color:#fff}
+
 /* tools */
 .tools{background:var(--from);color:var(--dark)}
 .job{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,3fr);gap:14px 40px;padding-block:26px;border-top:3px solid var(--dark)}
@@ -160,6 +172,7 @@ footer p{margin-top:12px;max-width:40em}
 .home{justify-self:end;display:inline-flex;align-items:center;min-height:56px;background:var(--dark);color:#fff;border-radius:99px;padding:0 28px;font-weight:700;text-decoration:none}
 .home:hover{text-decoration:underline}
 
+@media(max-width:940px){.home2{display:none!important}}
 @media(max-width:1000px){.steps{grid-template-columns:repeat(3,1fr)}.ways{grid-template-columns:minmax(0,1fr)}.ways article{grid-row:auto;grid-template-rows:none}.pic{min-height:0;padding-block:28px}.clip .wrap{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:720px){
   html{scroll-padding-top:56px}
@@ -176,7 +189,7 @@ footer p{margin-top:12px;max-width:40em}
   .steps button{font-size:16px;height:44px;padding-top:0;border-top-width:8px}
   .steps button>span{display:none;position:absolute;left:0;right:0;top:26px}
   .steps [aria-current]>span{display:block}
-  .for,.job,.job ul,dl,footer .wrap{grid-template-columns:minmax(0,1fr)}
+  .for,.job,.job ul,dl,footer .wrap,.try .wrap{grid-template-columns:minmax(0,1fr)}
   .home{justify-self:start}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
@@ -229,7 +242,7 @@ footer p{margin-top:12px;max-width:40em}
 
 <nav aria-label="Main" id="menu"><div class="wrap">
   <a class="logo" href="#top"><img src="favicon.svg" alt="" width="30" height="30">ReVoice</a>
-  <div class="links"><a href="#listen">Listen</a><a href="#use"><span class="wide">How to use it</span><span class="slim">Use</span></a><a href="#tools">Tools</a><a href="#switches">Switches</a><a class="wide" href="https://seedoubleyou.dev">seedoubleyou.dev</a></div>
+  <div class="links"><a href="#listen">Listen</a><a href="#use"><span class="wide">How to use it</span><span class="slim">Use</span></a><a href="#tools">Tools</a><a href="#switches">Switches</a><a class="wide" href="https://github.com/SeeDoubleYou/revoice">GitHub</a><a class="wide home2" href="https://seedoubleyou.dev">seedoubleyou.dev</a></div>
 </div></nav>
 
 <header class="hero">
@@ -237,6 +250,7 @@ footer p{margin-top:12px;max-width:40em}
     <div class="top">
       <h1>Dub any video into another language, in the original voices</h1>
       <p>Give ReVoice a clip or a whole film and pick a language. It writes a new file next to the original, with the same picture, the same music and the same characters, speaking your language.</p>
+      <div class="go2"><a class="btn" href="https://github.com/SeeDoubleYou/revoice">Get ReVoice on GitHub</a><a href="#try">How to install it</a></div>
     </div>
     <div class="stage" id="stage" data-step="6">
       <figure class="scene orig">
@@ -332,6 +346,25 @@ revoice Movie.mkv --to nl --continue
         <div><p>Let an agent such as Claude Code run the dub. The included <code>AGENTS.md</code> teaches it to tell you the cost first, correct the lines before they are spoken, and keep you posted.</p>
         <div class="copy"><code>Dub a film with ReVoice on this computer. First read AGENTS.md in the ReVoice folder and follow it. The film is:</code><button>Copy</button></div></div>
       </article>
+    </div>
+  </div>
+</section>
+
+<section class="try" id="try">
+  <div class="wrap">
+    <div>
+      <h2>Try it yourself</h2>
+      <p class="lead">ReVoice is on GitHub, with all the code and a step-by-step guide for Windows, macOS and Linux.</p>
+      <a class="btn" href="https://github.com/SeeDoubleYou/revoice">Get ReVoice on GitHub</a>
+      <p class="url"><a href="https://github.com/SeeDoubleYou/revoice">github.com/SeeDoubleYou/revoice</a></p>
+    </div>
+    <div>
+      <ul>
+        <li><b>Have ready:</b> Python 3.10 to 3.13, ffmpeg, and about 40 GB of free disk. To run everything on your own computer, you also want an NVIDIA graphics card with 6 GB.</li>
+        <li><b>Install it yourself</b> with the <a href="https://github.com/SeeDoubleYou/revoice#install">guide</a>, then run <code>revoice doctor</code> to see what is ready.</li>
+        <li><b>Or let your AI agent do it.</b> Give it this:</li>
+      </ul>
+      <div class="copy"><code>Install ReVoice from https://github.com/SeeDoubleYou/revoice on this computer. Read AGENTS.md there and follow it. Then help me dub my first short clip.</code><button>Copy</button></div>
     </div>
   </div>
 </section>
