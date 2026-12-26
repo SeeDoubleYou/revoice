@@ -41,12 +41,11 @@ button{font:inherit;color:inherit;cursor:pointer}
 .hero{color:var(--dark);background:linear-gradient(90deg,var(--from) 50%,var(--to) 50%)}
 nav{position:sticky;top:0;z-index:10;color:var(--dark);background:linear-gradient(90deg,var(--from) 50%,var(--to) 50%);border-bottom:3px solid #0000;background-clip:border-box;background-origin:border-box}
 nav.stuck{border-color:var(--dark)}
-nav .wrap{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:60px}
+nav .wrap{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:clamp(32px,6vw,80px);min-height:60px}
 .logo{display:flex;align-items:center;gap:9px;min-height:44px;font:400 26px "Titan One",system-ui;text-decoration:none}
-.links{display:flex;gap:22px}
+.links{display:flex;justify-content:space-between;gap:14px}
 .links a{min-height:44px;display:flex;align-items:center;font-weight:600;text-decoration:none;white-space:nowrap}
 .links a:hover,.links [aria-current]{text-decoration:underline;text-decoration-thickness:3px;text-underline-offset:6px}
-.slim{display:none}
 .top{display:grid;grid-template-columns:1fr 1fr;gap:clamp(32px,6vw,80px);align-items:end;padding-block:clamp(14px,2.5vw,32px) 26px}
 .top p{font-size:19px;font-weight:500;max-width:32em}
 .stage{display:grid;grid-template-columns:1fr 1fr;gap:20px clamp(32px,6vw,80px);padding-bottom:36px}
@@ -172,13 +171,13 @@ footer p{margin-top:12px;max-width:40em}
 .home{justify-self:end;display:inline-flex;align-items:center;min-height:56px;background:var(--dark);color:#fff;border-radius:99px;padding:0 28px;font-weight:700;text-decoration:none}
 .home:hover{text-decoration:underline}
 
-@media(max-width:940px){.home2{display:none!important}}
+@media(max-width:1110px){.home2{display:none!important}}
 @media(max-width:1000px){.steps{grid-template-columns:repeat(3,1fr)}.ways{grid-template-columns:minmax(0,1fr)}.ways article{grid-row:auto;grid-template-rows:none}.pic{min-height:0;padding-block:28px}.clip .wrap{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:720px){
   html{scroll-padding-top:56px}
   .hero,nav{background:var(--from)}
-  nav .wrap{min-height:54px;gap:10px}.logo{font-size:20px;gap:6px}.logo img{width:24px;height:24px}
-  .links{gap:clamp(10px,3.4vw,18px);font-size:15px}.links .wide{display:none}.slim{display:inline}
+  nav .wrap{display:flex;justify-content:space-between;min-height:54px;gap:10px}.logo{font-size:20px;gap:6px}.logo img{width:24px;height:24px}
+  .links{gap:clamp(10px,3.4vw,18px);font-size:15px}.links .wide{display:none}
   .top{grid-template-columns:1fr;gap:12px;padding-block:6px 18px}.top p{font-size:17px}
   .stage{grid-template-columns:minmax(0,1fr);gap:14px;padding-bottom:0}
   .orig{order:1}.strip{order:2}.dub{order:3}.steps{order:4}
@@ -242,7 +241,7 @@ footer p{margin-top:12px;max-width:40em}
 
 <nav aria-label="Main" id="menu"><div class="wrap">
   <a class="logo" href="#top"><img src="favicon.svg" alt="" width="30" height="30">ReVoice</a>
-  <div class="links"><a href="#listen">Listen</a><a href="#use"><span class="wide">How to use it</span><span class="slim">Use</span></a><a href="#tools">Tools</a><a href="#switches">Switches</a><a class="wide" href="https://github.com/SeeDoubleYou/revoice">GitHub</a><a class="wide home2" href="https://seedoubleyou.dev">seedoubleyou.dev</a></div>
+  <div class="links"><a href="#listen">Listen</a><a href="#use">Use</a><a href="#tools">Tools</a><a href="#switches">Switches</a><a class="wide" href="https://github.com/SeeDoubleYou/revoice">GitHub</a><a class="wide home2" href="https://seedoubleyou.dev">seedoubleyou.dev</a></div>
 </div></nav>
 
 <header class="hero">
