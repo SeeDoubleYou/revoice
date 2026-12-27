@@ -164,6 +164,7 @@ class JobManager:
         self._review: tuple[str, Worker] | None = None
         self._review_lock = threading.Lock()        # one re-record at a time
         self._review_timer: threading.Timer | None = None
+        self._recording: dict[tuple[str, str], float] = {}      # (job, line) -> since when
         self._scripts: dict[Path, tuple[int, Script]] = {}
 
     # ---- lookup --------------------------------------------------------------------------------
@@ -556,6 +557,9 @@ class JobManager:
                 "candidates": [c for c in u.candidates if c != u.translation],
                 "edited": u.locked, "emotion": u.emotion, "delivery": u.delivery or "",
                 "take": u.render.key if u.render else None,
+                # Seconds it has been recording: a page opened meanwhile shows it too.
+                "recording": round(time.time() - since, 1)
+                if (since := self._recording.get((job, u.id))) else None,
                 "budget": round(u.end - u.start + min(max(gap, 0), 0.4), 2),
                 "wps": round((spk and spk.words_per_second) or lang.words_per_second, 2)})
         count: dict[str, int] = {}
@@ -626,6 +630,19 @@ class JobManager:
     def record(self, job: str, line: str, text: str, speaker: str, emotion: str,
                delivery: str | None = None, new_speaker: str = "") -> None:
         """Store an edited line and record it again in the character's voice."""
+        key = (job, line)
+        with self.lock:
+            if key in self._recording:
+                raise UserError("This line is already being recorded.", 409)
+            self._recording[key] = time.time()
+        try:
+            self._record(job, line, text, speaker, emotion, delivery, new_speaker)
+        finally:
+            with self.lock:
+                del self._recording[key]
+
+    def _record(self, job: str, line: str, text: str, speaker: str, emotion: str,
+                delivery: str | None, new_speaker: str) -> None:
         text = re.sub(r"\s+", " ", text).strip()
         if not re.search(r"\w", text):
             raise UserError("Type what the character should say.")
@@ -714,6 +731,9 @@ class JobManager:
     def update_file(self, job: str) -> None:
         """Mix the edited lines into the film again."""
         with self.lock:
+            if any(j == job for j, _ in self._recording):
+                raise UserError("A line is still being recorded. Update the file when it is done.",
+                                409)
             folder, _ = self._edit(job)
             req = self._request(folder)
             if not Path(req["input"]).is_file():

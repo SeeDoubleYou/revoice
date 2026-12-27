@@ -189,10 +189,13 @@ press **Record the voices**.
 **Refused lines.** When ElevenLabs refuses lines, the app shows them under "Change these lines".
 
 **Done.** Play the film with the new or the original sound, with marks at lines worth a listen. The file is
-already written.
+already written. **Edit the lines**, under the player, opens Review.
 
 **Review.** Change the words, the voice, the emotion (as the original, calmer, stronger) or the way of
 playing of a line, record just that line again, or keep the original sound there. Then press **Update file**. "Sounds fine, next" takes a mark away.
+While a line is recorded you can go on with another one.
+
+**The browser tab** shows how far the running dub is, and how it ended until you have looked.
 
 **Dub the next part** on a finished part carries on where it stopped.
 
