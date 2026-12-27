@@ -64,6 +64,8 @@ revoice lines JOB
 - Does each line belong to who says it? Look at the conversation, not only at the line.
 - Songs, and foreign television or film clips playing in the scene, keep their original voice: `"kind": "song"`.
 - Is a line cut off, or does it mean something else than the original?
+- Is something missing? In busy scenes the transcription misses lines, and those stay in the original
+  language. Compare with the subtitles, and add them with `start` and `end` (see the README).
 - Will ElevenLabs refuse it? Serious threats of violence, above all against a child, are refused. Give
   those milder words now. Tell the person which lines you softened.
 

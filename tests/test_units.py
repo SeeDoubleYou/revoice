@@ -304,3 +304,19 @@ def test_the_amount_of_echo_is_heard():
     assert abs(dsp.echo_level(dsp.falls(wet(-22), sr), takes) + 22) < 0.5
     assert dsp.echo_level(dsp.falls(wet(-5), sr), takes) == -19       # never more than a little
     assert dsp.echo_level(dsp.falls(dry, sr), takes) is None
+
+
+def test_a_line_that_was_missed_can_be_added():
+    from revoice.pipeline import apply_changes
+    from revoice.script import Script, Speaker, Utterance
+    s = Script(duration=100, utterances=[Utterance("1", 5, 6, "a", "Hi"), Utterance("2", 20, 21, "a", "Bye")],
+               speakers={"a": Speaker("a", "Kevin")})
+    line = {"start": 612, "end": 613.5, "speaker": "kevin", "text": "Wacht!", "original": "Wait!"}
+    new, = apply_changes(s, [line], [], offset=600)
+    assert [u.id for u in s.utterances] == ["1", new.id, "2"]
+    assert (new.start, new.end, new.speaker, new.text) == (12, 13.5, "a", "Wait!")
+    assert new.dubbed and new.locked
+    for bad in ({**line, "start": 5}, {**line, "text": ""}, {**line, "colour": 1}):
+        with pytest.raises(ValueError):
+            apply_changes(s, [bad], [], offset=600)
+    assert len(s.utterances) == 3

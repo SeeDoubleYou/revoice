@@ -320,6 +320,13 @@ revoice change JOB changes.json                # or - to read them from stdin
 | `delivery` | A few English words on how to play it. Only the ElevenLabs voices use it |
 | `again` | `true`: record the same words once more |
 
+To add a line that ReVoice did not hear, give `start` and `end` in seconds of the film instead of an `id`,
+with `text` and `speaker`, and if you like `original` (the original words) and `delivery`:
+
+```json
+[{"start": 704.6, "end": 706.1, "speaker": "Kevin", "text": "Pap, ik heb batterijen nodig."}]
+```
+
 A speaker's `kind` is `man`, `woman`, `boy` or `girl`, and decides which stock voice plays them. It has no
 effect once the voice was chosen, in the step `voice`.
 

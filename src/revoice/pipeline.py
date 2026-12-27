@@ -737,7 +737,7 @@ class Job:
         already are recorded again, and the film is ready to be mixed again. Returns their ids."""
         with self.lock:
             script = self.script()
-            touched = apply_changes(script, lines, speakers or [])
+            touched = apply_changes(script, lines, speakers or [], self.options.start or 0.0)
             self._sample_new_voices(script)
             script.save(self.script_path)
             if not touched or not self._done("voice"):
@@ -1085,12 +1085,41 @@ class Job:
 
 
 LINE_CHANGES = {"id", "text", "speaker", "kind", "emotion", "delivery", "again"}
+NEW_LINE = {"start", "end", "text", "speaker", "original", "delivery"}
 
 
-def apply_changes(script: Script, lines: list[dict], speakers: list[dict]) -> list[Utterance]:
+def _new_lines(script: Script, lines: list[dict], offset: float) -> list[Utterance]:
+    """Lines that the transcription missed: those with a `start` instead of an `id`, in the time of
+    the film, where this part begins at `offset`."""
+    out, taken = [], {u.id for u in script.utterances}
+    for c in lines:
+        if "id" in c or "start" not in c:
+            continue
+        what = f"new line at {c['start']}"
+        if set(c) - NEW_LINE:
+            raise ValueError(f"{what}: unknown {sorted(set(c) - NEW_LINE)}; use {sorted(NEW_LINE)}")
+        if not all(c.get(k) for k in ("end", "text", "speaker")):
+            raise ValueError(f"{what}: needs end, text and speaker")
+        a, b = float(c["start"]) - offset, float(c["end"]) - offset
+        if not 0 <= a < b <= script.duration + 0.5:
+            raise ValueError(f"{what}: start and end are seconds in this dub's part of the film")
+        n = 1
+        while f"new{n}" in taken:
+            n += 1
+        taken.add(f"new{n}")
+        out.append(Utterance(f"new{n}", round(a, 3), round(b, 3), "", c.get("original", "")))
+    return out
+
+
+def apply_changes(script: Script, lines: list[dict], speakers: list[dict],
+                  offset: float = 0.0) -> list[Utterance]:
     """Put corrections in the script; all of them or, when one is wrong, none. Returns the lines
     that changed. See `revoice change` in the README for what they look like."""
-    by_id = {u.id: u for u in script.utterances}
+    added = _new_lines(script, lines, offset)
+    fresh = iter(added)
+    lines = [c if "id" in c or "start" not in c else
+             {"id": next(fresh).id, **{k: v for k, v in c.items() if k in LINE_CHANGES}} for c in lines]
+    by_id = {u.id: u for u in [*script.utterances, *added]}
     names = {s.name.casefold(): s.id for s in script.speakers.values()}
     for s in speakers:
         if s.get("id") not in script.speakers:
@@ -1138,6 +1167,8 @@ def apply_changes(script: Script, lines: list[dict], speakers: list[dict]) -> li
             u.take += 1
         u.flags = []
         touched.append(u)
+    if added:
+        script.utterances = sorted([*script.utterances, *added], key=lambda u: u.start)
     return touched
 
 

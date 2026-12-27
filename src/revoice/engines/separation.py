@@ -42,13 +42,15 @@ class DemucsSeparator(Separator):
         wav = torch.from_numpy(audio.T.copy())
         ref = wav.mean(0)
         mean, std = ref.mean(), ref.std() + 1e-8
-        # Process in 10-minute blocks so a feature film fits in laptop GPU memory.
+        # In 10-minute blocks, so that a feature film fits in memory.
         block = model.samplerate * 600
         voc_parts, rest_parts = [], []
         n_blocks = max(1, -(-wav.shape[1] // block))
         vocals_idx = model.sources.index("vocals")
         for b in range(n_blocks):
-            chunk = ((wav[:, b * block:(b + 1) * block] - mean) / std)[None].to(device)
+            # The sound stays in the computer's memory: `apply_model` brings over a few seconds at a
+            # time. All of it on a 6 GB card overfills that, and then it takes many times as long.
+            chunk = ((wav[:, b * block:(b + 1) * block] - mean) / std)[None]
             with torch.no_grad():
                 est = apply_model(model, chunk, shifts=1, split=True, overlap=0.25,
                                   progress=False, device=device)[0]
