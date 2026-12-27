@@ -576,7 +576,6 @@ function donePart(job, restart) {
   const update = act(async () => { await post(`jobs/${job.id}/update`); restart(); });
   const number = (n, label, cls = '') => h('div', h(`b${cls}`, n.toLocaleString()), h('span.muted.small', label));
   const name = (job.output || job.name).split(/[\\/]/).pop();
-  const review = job.flagged ? `Review ${job.flagged} ${job.flagged === 1 ? 'line' : 'lines'}` : 'Look through the lines';
 
   function chip(v) {
     const b = h('button', { title: 'Rename', onclick: edit }, h('em', v.name.slice(0, 1).toUpperCase()), v.name);
@@ -640,13 +639,16 @@ function donePart(job, restart) {
       job.edited ? h('p.notes.small', 'You re-recorded lines that are not in the file yet. Press Update file to add them.') : null,
       job.output_exists ? null : h('p.notes.small', `The new file is no longer at ${job.output}.`),
       film?.el,
+      h('div.panel.row.between', h('div.grow', h('b', 'Hear something wrong?'),
+        h('div.muted.small', `Change the words or the voice of a line and record it again.${job.flagged
+          ? ` ${job.flagged} ${job.flagged === 1 ? 'line is' : 'lines are'} worth a listen.` : ''}`)),
+      h('a.button.big.primary', { href: `#/dub/${job.id}/review` }, 'Edit the lines')),
       h('div.grid',
         h('div.panel.stack.mid', h('h2', 'Quality check'), h('div.numbers',
           number(job.dubbed, 'lines dubbed'), number(job.fit, 'fit their timing', '.good'),
           number(job.flagged, 'worth a listen', job.flagged ? '.warn' : '')),
         job.flagged ? h('p.muted.small', 'Orange marks on the timeline are lines that are spoken fast, run '
-          + 'long or were not translated. The file is ready to watch as it is.') : null,
-        h('div', h('a.button', { href: `#/dub/${job.id}/review` }, review))),
+          + 'long or were not translated. The file is ready to watch as it is.') : null),
         h('div.panel.stack.mid', h('h2', `Voices (${job.voices.length})`),
           h('div.voices', job.voices.map(chip)),
           h('p.muted.small', 'Click a name to change it. You can give a line another voice in Review.'))),
@@ -671,6 +673,9 @@ function reviewScreen(id) {
   let selected = null;
   let before = false;           // nothing is recorded yet: changes are only stored
   let typed = false;            // the editor holds text that is not recorded yet
+  let gone = false;
+  const pending = new Map();    // lines being recorded: id -> {since, draft}
+  const drafts = new Map();     // what was typed for a line whose recording failed
   const el = h('div');
   const list = h('div.panel.lines');
   const editor = h('aside.panel.stack.mid.editor');
@@ -701,8 +706,9 @@ function reviewScreen(id) {
         'aria-pressed': f === filter,
         onclick: () => { filter = f; paintList(); },
       }, `${t} (${count(f).toLocaleString()})`)));
-    updateButton.disabled = !data.edited;
-    const lines = data.lines.filter(shown[filter]);
+    updateButton.disabled = !data.edited || pending.size > 0;
+    updateButton.title = pending.size ? 'Wait until the line is recorded' : '';
+    const lines = data.lines.filter((l) => shown[filter](l) || pending.has(l.id));
     const top = list.scrollTop;
     fill(list, lines.length ? lines.map(row) : h('p.muted', filter === 'edited'
       ? 'You have not changed any lines yet.' : 'Nothing left to check. Enjoy the film.'));
@@ -711,11 +717,12 @@ function reviewScreen(id) {
   }
   function row(l) {
     const flag = flagOf(l);
+    const busy = pending.get(l.id);
     return h('button', {
       'aria-current': l.id === selected ? 'true' : null, 'data-line': l.id, onclick: () => select(l.id),
     }, h('span.mono.muted', clock(l.start)), h('b.small', data.speakers[l.speaker] || l.speaker),
-    h('span.muted', l.text), h('span', kept(l) ? h('i.muted', l.kind === 'song' ? 'original sound stays' : 'kept original') : l.translation),
-    h(`span.tag${flag ? '.warn' : l.edited || !kept(l) ? '.good' : '.muted'}`, flag || (l.edited ? 'edited' : kept(l) || before ? '' : 'fits')));
+    h('span.muted', l.text), h('span', busy?.draft ? busy.draft.text : kept(l) ? h('i.muted', l.kind === 'song' ? 'original sound stays' : 'kept original') : l.translation),
+    busy ? h('span.tag.warn', h('span.spin'), 'recording') : h(`span.tag${flag ? '.warn' : l.edited || !kept(l) ? '.good' : '.muted'}`, flag || (l.edited ? 'edited' : kept(l) || before ? '' : 'fits')));
   }
 
   /** Names, and the kind of voice, which decides who plays them until the voices are recorded. */
@@ -753,6 +760,24 @@ function reviewScreen(id) {
     paintEditor();
     if (editor.getBoundingClientRect().top > innerHeight) editor.scrollIntoView({ block: 'start' });
   }
+
+  /** Show the lines that another page, or this one before a reload, is having recorded. */
+  function noticeRecordings() {
+    for (const l of data.lines) {
+      if (l.recording !== null && !pending.has(l.id)) pending.set(l.id, { since: Date.now() - l.recording * 1000 });
+      else if (l.recording === null && pending.has(l.id) && !pending.get(l.id).draft) pending.delete(l.id);
+    }
+  }
+  const timer = setInterval(async () => {
+    for (const s of editor.querySelectorAll('[data-since]')) s.textContent = span((Date.now() - s.dataset.since) / 1000);
+    if (![...pending.values()].some((p) => !p.draft)) return;       // this page hears from its own
+    const before = pending.size;
+    try { data = await get(`jobs/${id}/lines`); } catch { return; }
+    noticeRecordings();
+    if (gone || pending.size === before) return;
+    paintList();
+    if (!typed) paintEditor();
+  }, 1000);
 
   function paintEditor() {
     stopSound();
@@ -811,26 +836,53 @@ function reviewScreen(id) {
         toast('Saved.');
       }),
     }, 'Save this line');
+    const busy = pending.get(l.id);
+    const draft = busy?.draft || drafts.get(l.id);
+    if (draft) {
+      text.value = draft.text;
+      emotion.value = draft.emotion;
+      delivery.value = draft.delivery;
+      voice.value = draft.new_speaker ? '+' : draft.speaker;
+      someone.value = draft.new_speaker || '';
+      someone.hidden = !draft.new_speaker;
+      typed = !busy;
+    }
     const keep = h('button', { onclick: act(() => correct({ kind: 'song' })) }, 'Keep the original sound here');
     const record = h('button.primary', {
       onclick: act(async () => {
         const mine = l.id;
-        const w = who();
-        status.textContent = 'Recording … the first line takes longest, while the voice engine starts.';
-        try {
-          await post(`jobs/${id}/lines/${q(mine)}/record`,
-            { text: text.value, ...w, emotion: emotion.value, delivery: delivery.value });
-        } catch (e) {
-          status.textContent = 'This line was not changed.';
-          throw e;
-        }
-        await reload();
-        paintPeople();
-        if (selected !== mine) return;
+        const change = { text: text.value, ...who(), emotion: emotion.value, delivery: delivery.value };
+        if (!change.text.trim()) throw new Error('Type what the character should say.');
+        drafts.delete(mine);
+        pending.set(mine, { since: Date.now(), draft: change });
+        paintList();
         paintEditor();
-        editor.querySelector('[data-dub]').click();
+        let problem = null;
+        try {
+          await post(`jobs/${id}/lines/${q(mine)}/record`, change);
+        } catch (e) {
+          problem = e;
+          drafts.set(mine, change);         // nothing typed is lost
+        }
+        pending.delete(mine);
+        const where = `The line at ${clock(l.start)}`;
+        if (gone) return toast(problem ? `${where} was not recorded. ${problem.message}` : `${where} is recorded.`);
+        const here = selected === mine;
+        try { await reload(); } catch { paintList(); }
+        if (!typed) paintPeople();
+        if (here) paintEditor();
+        if (problem) return toast(here ? problem.message : `${where} was not recorded. ${problem.message}`);
+        if (here) editor.querySelector('[data-dub]').click();
+        else toast(`${where} is recorded.`);
       }),
     }, l.translation ? 'Re-record this line' : 'Record this line');
+    if (busy) {
+      const time = h('span', { 'data-since': busy.since }, span((Date.now() - busy.since) / 1000));
+      record.className = 'recording';
+      fill(record, h('span.spin'), 'Recording …', time);
+      status.textContent = 'Recording this line. It plays by itself when it is ready; the first one takes longest, while the voice '
+        + 'engine starts. You can go on with another line meanwhile.';
+    }
     dub.dataset.dub = '';
     const reasons = l.flags.map((f) => f.split(': ').pop());
     fill(editor,
@@ -860,11 +912,13 @@ function reviewScreen(id) {
         }),
       }, l.take ? 'Sounds fine, next' : 'Keep the original voice, next') : null,
       status);
+    if (busy) for (const c of editor.querySelectorAll('button, input, select, textarea')) if (c !== original) c.disabled = true;
     fit();
   }
 
   async function reload() {
     data = await get(`jobs/${id}/lines`);
+    noticeRecordings();
     paintList();
   }
 
@@ -874,12 +928,13 @@ function reviewScreen(id) {
       if (job.busy || (job.status !== 'done' && !job.lines_ready)) return go(`/dub/${id}`);
       before = job.status !== 'done';
       data = await get(`jobs/${id}/lines`);
+      noticeRecordings();
     } catch (e) {
       return fill(el, h('div.stack.narrow', h('h1', 'This can’t be reviewed'), h('p.muted', e.message),
         h('a', { href: '#/jobs' }, 'All dubs')));
     }
     if (before || !data.lines.some(shown.flagged)) filter = job.refused.length ? 'refused' : 'all';
-    selected = data.lines.find(shown[filter])?.id ?? null;
+    selected = [...pending.keys()][0] ?? data.lines.find(shown[filter])?.id ?? null;
     fill(el, h('div.stack', h('div.row.between',
       h('div', h('a.small.muted', { href: `#/dub/${id}` }, `← ${(job.output || job.name).split(/[\\/]/).pop()}`), h('h1', before ? 'Read the lines' : 'Review lines')),
       h('div.row', filters, before ? recordAll : updateButton)), people, h('div.split', list, editor)));
@@ -887,7 +942,7 @@ function reviewScreen(id) {
     paintList();
     paintEditor();
   })();
-  return { el, destroy: stopSound };
+  return { el, destroy() { gone = true; clearInterval(timer); stopSound(); } };
 }
 
 // ---- all dubs ----------------------------------------------------------------------------------
@@ -1034,9 +1089,33 @@ addEventListener('hashchange', route);
 route();
 loadSystem(recall('to') || 'nl').catch(() => {});
 
+/** The dub's status in the tab, so it can be followed from another one. How it ended stays there
+ *  until the person has looked. */
+let followed = null;
+let ended = '';
+function paintTitle(jobs) {
+  const name = (j) => j.name.replace(/\.\w{2,4}(?= \(|$)/, '');
+  const now = jobs.find((j) => ['running', 'pausing'].includes(j.status)) || jobs.find((j) => j.busy);
+  const last = jobs.find((j) => j.id === followed);
+  if (now) ended = '';
+  else if (last && document.hidden) {
+    const how = last.status === 'done' ? '✓ Done' : last.status === 'failed' ? '⚠ Problem' : last.check ? '✓ Ready to read' : 'Paused';
+    ended = `${how} · ${name(last)}`;
+  }
+  followed = now ? now.id : null;
+  const state = !now ? '' : now.busy ? 'Dubbing' : now.status === 'pausing' ? 'Pausing' : `${Math.floor((now.overall || 0) * 100)}%`;
+  document.title = now ? `${state} · ${name(now)}` : ended || 'ReVoice';
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !ended) return;
+  ended = '';
+  document.title = 'ReVoice';
+});
+
 const navJobs = document.getElementById('nav-jobs');
 poll(async () => {
   const { jobs } = await get('jobs');
   const n = jobs.filter((j) => ['running', 'pausing', 'queued'].includes(j.status)).length;
   navJobs.textContent = n ? `Dubs (${n} running)` : 'Dubs';
+  paintTitle(jobs);
 }, 4000);

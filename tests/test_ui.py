@@ -130,6 +130,38 @@ def test_dub_review_and_update(client, clip):
     assert client("GET", "jobs")["jobs"] == [] and out.exists()
 
 
+def test_a_line_shows_that_it_is_being_recorded(client, clip, monkeypatch):
+    from revoice.ui import jobs as jobs_mod
+    job = _dub(client, clip)
+    client.wait(job, "done")
+    going, go_on = threading.Event(), threading.Event()
+    real = jobs_mod.Worker
+
+    class Slow(real):
+        def send(self, msg):
+            if msg.get("cmd") == "render":
+                going.set()
+                go_on.wait(20)
+            super().send(msg)
+
+    monkeypatch.setattr(jobs_mod, "Worker", Slow)
+    words = {"text": "New words", "speaker": "S1", "emotion": "original"}
+    t = threading.Thread(target=client, args=("POST", f"jobs/{job}/lines/1/record", words))
+    t.start()
+    try:
+        assert going.wait(20)
+        lines = {x["id"]: x for x in client("GET", f"jobs/{job}/lines")["lines"]}
+        assert lines["1"]["recording"] is not None and lines["2"]["recording"] is None
+        # Not twice, and no film mixed with a line that is half changed.
+        client("POST", f"jobs/{job}/lines/1/record", words, status=409)
+        client("POST", f"jobs/{job}/update", {}, status=409)
+    finally:
+        go_on.set()
+        t.join()
+    lines = {x["id"]: x for x in client("GET", f"jobs/{job}/lines")["lines"]}
+    assert lines["1"]["recording"] is None and lines["1"]["translation"] == "New words"
+
+
 def test_recording_failure_leaves_the_line_as_it_was(client, clip, monkeypatch):
     job = _dub(client, clip)
     client.wait(job, "done")

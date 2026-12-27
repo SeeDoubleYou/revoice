@@ -112,9 +112,10 @@ progress::-moz-progress-bar { background: var(--accent); }
 .steps b { font-weight: 600; }
 .dot { width: 26px; height: 26px; border-radius: 99px; border: 2px solid var(--edge); flex: none; display: flex; align-items: center; justify-content: center; font-size: 14px; }
 .done .dot { background: #1e3a31; border-color: #1e3a31; color: var(--good); }
+.spin { width: 16px; height: 16px; border-radius: 99px; border: 2.5px solid currentColor; border-right-color: transparent; display: inline-block; flex: none; vertical-align: -3px; animation: spin 1s linear infinite; }
 .active .dot { border: 3px solid var(--accent); border-right-color: #3a3020; animation: spin 1.2s linear infinite; }
 @keyframes spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { .active .dot { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .active .dot { animation: none; } .spin { animation-duration: 4s; } }
 .said { display: flex; gap: 12px; align-items: flex-start; }
 .round { width: 44px; height: 44px; min-height: 0; border-radius: 99px; padding: 0; flex: none; }
 
@@ -153,6 +154,8 @@ a.job:hover { border-color: var(--edge); }
 .lines button:focus-visible { outline-offset: -2px; }
 .lines button[aria-current] { background: var(--raised); }
 .lines span { overflow-wrap: anywhere; }
+.lines .tag .spin { width: 11px; height: 11px; border-width: 2px; vertical-align: -1px; margin-right: 6px; }
+.recording, .recording:disabled { opacity: 1; background: #3a2a12; border-color: var(--accent); color: var(--text); font-weight: 600; }
 .lines .tag { text-align: right; font-size: 12px; font-weight: 600; }
 .pick { justify-content: space-between; text-align: left; padding: 10px 12px; width: 100%; }
 .pick span:last-child { font-size: 12px; white-space: nowrap; }
