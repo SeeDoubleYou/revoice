@@ -399,3 +399,10 @@ Dutch and English are tuned; other languages work where the services cover them.
 
 ReVoice makes new recordings in the voices of the films you give it. Use it on your own copies, for
 yourself. The output file is tagged as containing an AI-generated dub.
+
+## License
+
+ReVoice's code is under the [MIT license](LICENSE). The models and services it uses have their own terms.
+So do two things in `docs/`: the fonts (SIL Open Font License 1.1) and `docs/example.mp4`, a scene from
+*Tears of Steel*, (CC) Blender Foundation | mango.blender.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/),
+shortened and with a Dutch dub added.
